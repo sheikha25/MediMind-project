@@ -1,0 +1,63 @@
+
+[
+  {
+    "text": "How do I add a medication?",
+    "intent": "ADD_MEDICATION"
+  },
+  {
+    "text": "Where can I enter a new medicine?",
+    "intent": "ADD_MEDICATION"
+  },
+  {
+    "text": "I want to add my pills",
+    "intent": "ADD_MEDICATION"
+  },
+  {
+    "text": "How do I view my medication schedule?",
+    "intent": "VIEW_SCHEDULE"
+  },
+  {
+    "text": "Where are my medication reminders?",
+    "intent": "VIEW_SCHEDULE"
+  },
+  {
+    "text": "Show me today's doses",
+    "intent": "VIEW_SCHEDULE"
+  },
+  {
+    "text": "Where can I see my patients?",
+    "intent": "VIEW_PATIENTS"
+  },
+  {
+    "text": "How do I open a patient's dashboard?",
+    "intent": "VIEW_PATIENTS"
+  },
+  {
+    "text": "I need to view my linked patients",
+    "intent": "VIEW_PATIENTS"
+  },
+  {
+    "text": "How do I change my language?",
+    "intent": "CHANGE_LANGUAGE"
+  },
+  {
+    "text": "Where are the Arabic settings?",
+    "intent": "CHANGE_LANGUAGE"
+  },
+  {
+    "text": "I want to switch to English",
+    "intent": "CHANGE_LANGUAGE"
+  },
+  {
+    "text": "How do I contact my caregiver?",
+    "intent": "CAREGIVER_HELP"
+  },
+  {
+    "text": "I need help with my caregiver connection",
+    "intent": "CAREGIVER_HELP"
+  },
+  {
+    "text": "Where can I view my caregiver?",
+    "intent": "CAREGIVER_HELP"
+  }
+]

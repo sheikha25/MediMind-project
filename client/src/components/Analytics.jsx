@@ -1,8 +1,32 @@
 import { useEffect, useMemo, useState } from "react";
 import axios from "axios";
-import {Container,Row,Col,Card,CardBody,} from "reactstrap";
+
+import {
+  Container,
+  Row,
+  Col,
+  Card,
+  CardBody,
+} from "reactstrap";
+
 import { useSelector } from "react-redux";
-import {ResponsiveContainer,AreaChart,Area,XAxis,YAxis,CartesianGrid,Tooltip,BarChart,Bar,Legend,PieChart,Pie,Cell,} from "recharts";
+
+import {
+  ResponsiveContainer,
+  AreaChart,
+  Area,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+  BarChart,
+  Bar,
+  Legend,
+  PieChart,
+  Pie,
+  Cell,
+} from "recharts";
+
 import Header from "./Header";
 import Footer from "./Footer";
 

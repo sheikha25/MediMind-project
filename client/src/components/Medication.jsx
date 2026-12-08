@@ -8,6 +8,10 @@ import {
   CardBody,
   Alert,
   Spinner,
+  Modal,
+ModalHeader,
+ModalBody,
+ModalFooter,
 } from "reactstrap";
 import { useNavigate } from "react-router-dom";
 import { useSelector } from "react-redux";
@@ -22,7 +26,8 @@ import {
 
 import Header from "./Header";
 import Footer from "./Footer";
-
+import { jsPDF } from "jspdf";
+import { autoTable } from "jspdf-autotable";
 const formatMedicationDate = (dateValue) => {
   if (!dateValue) return "—";
 
@@ -73,7 +78,16 @@ useEffect(() => {
   const [messageType, setMessageType] = useState("danger");
   const [isLoading, setIsLoading] = useState(true);
   const [hoveredRow, setHoveredRow] = useState(null);
-
+  const [medicationToDelete, setMedicationToDelete] = useState(null);
+const [deleteError, setDeleteError] = useState("");
+const [showHistory, setShowHistory] = useState(false);
+const [doseHistory, setDoseHistory] = useState([]);
+const [historyLoading, setHistoryLoading] = useState(false);
+const [historyError, setHistoryError] = useState("");
+const [historyStatus, setHistoryStatus] = useState("");
+const [historyFrom, setHistoryFrom] = useState("");
+const [historyTo, setHistoryTo] = useState("");
+const [showExportMenu, setShowExportMenu] = useState(false);
   const fetchMedications = async () => {
     if (!user?.email) {
       setMessage(
@@ -129,62 +143,215 @@ useEffect(() => {
     );
   }, [medications, searchText]);
 
-  const deleteMedication = async (medicationId) => {
-    const shouldDelete = window.confirm(
-     t(
-    "Are you sure you want to delete this medication?",
-    "هل أنت متأكد من رغبتك في حذف هذا الدواء؟"
-  )
+ 
+const deleteMedication = async () => {
+  if (!medicationToDelete) return;
+
+  if (medicationToDelete.isActive !== false) {
+    setDeleteError(
+      t(
+        "This medication is active. Please deactivate it in Edit Medication before deleting it.",
+        "هذا الدواء نشط. يرجى إلغاء تنشيطه من صفحة تعديل الدواء قبل حذفه."
+      )
+    );
+    return;
+  }
+
+  try {
+    setDeleteError("");
+
+    const response = await axios.delete(
+      `http://localhost:3002/medications/${medicationToDelete._id}`
     );
 
-    if (!shouldDelete) {
-      return;
-    }
-
-    try {
-      const response = await axios.delete(
-        `http://localhost:3002/medications/${medicationId}`
+    if (response.data.success) {
+      setMedications((previous) =>
+        previous.filter(
+          (med) => med._id !== medicationToDelete._id
+        )
       );
 
-      if (
-        response.data.message ===
-        "Medication deleted successfully"
-      ) {
-        setMedications((previousMedications) =>
-          previousMedications.filter(
-            (medication) => medication._id !== medicationId
-          )
-        );
-
-        setMessage(t(
-    "Medication deleted successfully.",
-    "تم حذف الدواء بنجاح."
-  )
-);
-        setMessageType("success");
-      } else {
-        setMessage(
-  t(
-    "Medication could not be deleted.",
-    "تعذر حذف الدواء."
-  )
-);
-
-        setMessageType("danger");
-      }
-    } catch (error) {
-      console.error("Medication delete error:", error);
+      setMedicationToDelete(null);
 
       setMessage(
-  t(
-    "An error occurred while deleting the medication.",
-    "حدث خطأ أثناء حذف الدواء."
-  )
+        t(
+          "Medication deleted successfully.",
+          "تم حذف الدواء بنجاح."
+        )
+      );
+      setMessageType("success");
+    }
+  } catch (error) {
+    setDeleteError(
+      error.response?.status === 409
+        ? t(
+            "This medication is active. Deactivate it before deleting.",
+            "هذا الدواء نشط. ألغِ تنشيطه قبل الحذف."
+          )
+        : t(
+            "Unable to delete medication. Please try again.",
+            "تعذر حذف الدواء. يرجى المحاولة مرة أخرى."
+          )
+    );
+  }
+};
+
+
+
+const fetchMedicationHistory = async () => {
+  if (!user?.email) return;
+
+  try {
+    setHistoryLoading(true);
+    setHistoryError("");
+
+    const response = await axios.get(
+      `http://localhost:3002/patient/medication-history/${encodeURIComponent(user.email)}`
+    );
+
+    setDoseHistory(response.data.history || []);
+  } catch (error) {
+    console.error("Medication history error:", error);
+
+    setHistoryError(
+      t(
+        "Unable to load medication history.",
+        "تعذر تحميل سجل الأدوية."
+      )
+    );
+  } finally {
+    setHistoryLoading(false);
+  }
+};
+
+const filteredHistory = useMemo(() => {
+  return doseHistory.filter((dose) => {
+    const matchesName = (dose.medicationName || "")
+      .toLowerCase()
+      .includes(searchText.trim().toLowerCase());
+
+
+const medication = medications.find(
+  (item) =>
+    String(item._id) === String(dose.medicationId)
 );
 
-      setMessageType("danger");
-    }
-  };
+const medicationStatus = medication
+  ? medication.isActive === false
+    ? "Inactive"
+    : "Active"
+  : "Unavailable";
+
+const matchesStatus =
+  !historyStatus ||
+  dose.status === historyStatus ||
+  medicationStatus === historyStatus;
+
+
+    const matchesFrom =
+      !historyFrom || dose.scheduledDate >= historyFrom;
+
+    const matchesTo =
+      !historyTo || dose.scheduledDate <= historyTo;
+
+    return (
+      matchesName &&
+      matchesStatus &&
+      matchesFrom &&
+      matchesTo
+    );
+  });
+}, [
+  doseHistory,
+  medications,
+ searchText,
+  historyStatus,
+  historyFrom,
+  historyTo,
+]);
+
+const exportMedicationsPDF = () => {
+  if (medications.length === 0) {
+    setMessage(
+      t(
+        "There are no medications to export.",
+        "لا توجد أدوية لتصديرها."
+      )
+    );
+    setMessageType("danger");
+    return;
+  }
+
+  const doc = new jsPDF({
+    orientation: "landscape",
+    unit: "mm",
+    format: "a4",
+  });
+
+  doc.setFontSize(24);
+  doc.setTextColor(30, 58, 138);
+  doc.text("MediMind", 14, 18);
+
+  doc.setFontSize(14);
+  doc.setTextColor(60, 60, 60);
+  doc.text("Medication List", 14, 28);
+
+  doc.setFontSize(10);
+  doc.text(
+    `Export date: ${new Date().toLocaleDateString("en-GB", {
+      timeZone: "Asia/Muscat",
+    })}`,
+    14,
+    36
+  );
+
+  autoTable(doc, {
+    startY: 43,
+
+    head: [[
+      "Medication",
+      "Dosage",
+      "Frequency",
+      "Timing",
+      "Start Date",
+      "End Date",
+      "Status",
+      "Instructions",
+    ]],
+
+    body: medications.map((medication) => [
+      medication.medicationName || "-",
+      medication.dosage || "-",
+      medication.frequency || "-",
+      medication.timing || "-",
+      formatMedicationDate(medication.startDate),
+      formatMedicationDate(medication.endDate),
+      medication.isActive === false ? "Inactive" : "Active",
+      medication.instructions || "-",
+    ]),
+
+    theme: "grid",
+
+    headStyles: {
+      fillColor: [30, 58, 138],
+      textColor: 255,
+      fontStyle: "bold",
+    },
+
+    styles: {
+      fontSize: 10,
+      cellPadding: 4,
+      overflow: "linebreak",
+      valign: "middle",
+    },
+
+    alternateRowStyles: {
+      fillColor: [240, 246, 255],
+    },
+  });
+
+  doc.save("MediMind-Medications.pdf");
+};
 
   const exportMedications = () => {
     if (medications.length === 0) {
@@ -276,14 +443,56 @@ useEffect(() => {
   className="mt-3 mt-md-0"
 >
   <div className="medications-actions">
-    <button
-      type="button"
-      className="btn btn-primary"
-      onClick={exportMedications}
+    <div style={{ position: "relative" }}>
+  <button
+    type="button"
+    className="btn btn-primary"
+    onClick={() => setShowExportMenu(!showExportMenu)}
+    aria-expanded={showExportMenu}
+  >
+    <FaFileExport size={17} />
+    <span>{t("Export", "تصدير")} ▾</span>
+  </button>
+
+  {showExportMenu && (
+    <div
+      className="reports-export-menu"
+      style={{
+        position: "absolute",
+        insetInlineEnd: 0,
+        top: "calc(100% + 6px)",
+        minWidth: "155px",
+        backgroundColor: "#ffffff",
+        borderRadius: "10px",
+        overflow: "hidden",
+        boxShadow: "0 10px 25px rgba(30, 58, 138, 0.16)",
+        zIndex: 30,
+      }}
     >
-      <FaFileExport size={17} />
-      <span>{t("Export", "تصدير")}</span>
-    </button>
+      <button
+        type="button"
+        className="dropdown-item p-3"
+        onClick={() => {
+          setShowExportMenu(false);
+          exportMedicationsPDF();
+        }}
+      >
+        {t("Export as PDF", "تصدير بصيغة PDF")}
+      </button>
+
+      <button
+        type="button"
+        className="dropdown-item p-3"
+        onClick={() => {
+          setShowExportMenu(false);
+          exportMedications();
+        }}
+      >
+        {t("Export as CSV", "تصدير بصيغة CSV")}
+      </button>
+    </div>
+  )}
+</div>
 
     <button
       type="button"
@@ -753,11 +962,10 @@ title={t("Edit medication", "تعديل الدواء")}
 
                                 <button
                                   type="button"
-                                  onClick={() =>
-                                    deleteMedication(
-                                      medication._id
-                                    )
-                                  }
+                                  onClick={() => {
+  setMedicationToDelete(medication);
+  setDeleteError("");
+}}
                                   aria-label={t(
   `Delete ${medication.medicationName}`,
   `حذف ${medication.medicationName}`
@@ -787,6 +995,306 @@ title={t("Delete medication", "حذف الدواء")}
           </Card>
         </Col>
       </Row>
+
+<Row className="px-4 mb-4">
+  <Col>
+    <Card
+      className="dashboard-card"
+      style={{
+        borderRadius: "16px",
+        border: "1px solid #dbe7f5",
+        boxShadow: "0 5px 18px rgba(30,58,138,0.06)",
+      }}
+    >
+      <CardBody style={{ padding: "24px" }}>
+        <div className="d-flex justify-content-between align-items-center flex-wrap gap-3">
+          <div>
+            <h4 style={{ fontWeight: 700, marginBottom: "5px" }}>
+              {t("Medication History", "سجل الأدوية")}
+            </h4>
+
+            <p className="mb-0" style={{ opacity: 0.75 }}>
+              {t(
+                "Review your previous medication doses.",
+                "راجع سجل جرعات أدويتك السابقة."
+              )}
+            </p>
+          </div>
+
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => {
+              if (!showHistory) {
+                fetchMedicationHistory();
+              }
+
+              setShowHistory(!showHistory);
+            }}
+          >
+            {showHistory
+              ? t("Hide History", "إخفاء السجل")
+              : t("View History", "عرض السجل")}
+          </button>
+        </div>
+
+        {showHistory && (
+          <div style={{ marginTop: "25px" }}>
+            <div
+              className="d-flex flex-wrap gap-3 mb-4"
+              style={{ alignItems: "end" }}
+            >
+             
+
+              <div style={{ flex: "1 1 150px" }}>
+                <label className="form-label">
+                  {t("Status", "الحالة")}
+                </label>
+                <select
+                  className="form-select"
+                  value={historyStatus}
+                  onChange={(e) =>
+                    setHistoryStatus(e.target.value)
+                  }
+                >
+                  <option value="">
+                    {t("All Statuses", "جميع الحالات")}
+                  </option>
+                  <option value="Taken">
+                    {t("Taken", "تم التناول")}
+                  </option>
+                  <option value="Missed">
+                    {t("Missed", "فائتة")}
+                  </option>
+                  <option value="Skipped">
+                    {t("Skipped", "تم التخطي")}
+                  </option>
+                  <option value="Active">
+  {t("Active", "نشط")}
+</option>
+<option value="Inactive">
+  {t("Inactive", "غير نشط")}
+</option>
+                </select>
+              </div>
+
+              <div style={{ flex: "1 1 150px" }}>
+                <label className="form-label">
+                  {t("From Date", "من تاريخ")}
+                </label>
+                <input
+                  type="date"
+                  className="form-control"
+                  value={historyFrom}
+                  onChange={(e) =>
+                    setHistoryFrom(e.target.value)
+                  }
+                />
+              </div>
+
+              <div style={{ flex: "1 1 150px" }}>
+                <label className="form-label">
+                  {t("To Date", "إلى تاريخ")}
+                </label>
+                <input
+                  type="date"
+                  className="form-control"
+                  value={historyTo}
+                  min={historyFrom || undefined}
+                  onChange={(e) =>
+                    setHistoryTo(e.target.value)
+                  }
+                />
+              </div>
+            </div>
+
+            {historyError && (
+              <Alert color="danger">{historyError}</Alert>
+            )}
+
+            {historyLoading ? (
+              <div className="text-center py-4">
+                <Spinner color="primary" />
+                <p className="mt-2">
+                  {t(
+                    "Loading medication history...",
+                    "جارٍ تحميل سجل الأدوية..."
+                  )}
+                </p>
+              </div>
+            ) : filteredHistory.length === 0 ? (
+              <p className="text-center py-4" style={{ opacity: 0.7 }}>
+                {t(
+                  "No medication history found.",
+                  "لم يتم العثور على سجل للأدوية."
+                )}
+              </p>
+            ) : (
+              <div style={{ overflowX: "auto" }}>
+                <table
+                  className="table table-hover align-middle"
+                  style={{ minWidth: "620px" }}
+                >
+                  <thead>
+                    <tr>
+                      <th>{t("Medication", "الدواء")}</th>
+                      <th>{t("Dosage", "الجرعة")}</th>
+                      <th>{t("Date", "التاريخ")}</th>
+                      <th>{t("Time", "الوقت")}</th>
+<th>{t("Dose Status", "حالة الجرعة")}</th>
+<th>{t("Medication Status", "حالة الدواء")}</th>
+                    </tr>
+                  </thead>
+
+                  <tbody>
+                    {filteredHistory.map((dose) => (
+                      <tr key={dose._id}>
+                        <td style={{ fontWeight: 600 }}>
+                          {dose.medicationName || "—"}
+                        </td>
+                        <td>{dose.dosage || "—"}</td>
+                        <td>
+                          {formatMedicationDate(
+                            dose.scheduledDate
+                          )}
+                        </td>
+                        <td>{dose.scheduledTime || "—"}</td>
+                        <td>
+                          <span
+                            className={`badge ${
+                              dose.status === "Taken"
+                                ? "bg-success"
+                                : dose.status === "Missed"
+                                ? "bg-danger"
+                                : "bg-warning text-dark"
+                            }`}
+                          >
+                            {dose.status === "Taken"
+                              ? t("Taken", "تم التناول")
+                              : dose.status === "Missed"
+                              ? t("Missed", "فائتة")
+                              : t("Skipped", "تم التخطي")}
+                          </span>
+                        </td>
+
+<td>
+  {(() => {
+    const medication = medications.find(
+      (item) =>
+        String(item._id) === String(dose.medicationId)
+    );
+
+    
+if (!medication) {
+  return (
+    <span className="badge bg-secondary">
+      {t("Deleted", "محذوف")}
+    </span>
+  );
+}
+
+
+    return (
+      <span
+        className={`badge ${
+          medication.isActive === false
+            ? "bg-secondary"
+            : "bg-success"
+        }`}
+      >
+        {medication.isActive === false
+          ? t("Inactive", "غير نشط")
+          : t("Active", "نشط")}
+      </span>
+    );
+  })()}
+</td>
+
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {!historyLoading && !historyError && (
+              <p
+                className="mt-3 mb-0"
+                style={{ fontSize: "13px", opacity: 0.7 }}
+              >
+                {t("Records shown", "السجلات المعروضة")}:{" "}
+                {filteredHistory.length}
+              </p>
+            )}
+          </div>
+        )}
+      </CardBody>
+    </Card>
+  </Col>
+</Row>
+
+
+<Modal
+  isOpen={Boolean(medicationToDelete)}
+  toggle={() => setMedicationToDelete(null)}
+  centered
+>
+  <ModalHeader
+    toggle={() => setMedicationToDelete(null)}
+  >
+    {medicationToDelete?.isActive === false
+      ? t("Delete Medication", "حذف الدواء")
+      : t("Cannot Delete Medication", "لا يمكن حذف الدواء")}
+  </ModalHeader>
+
+  <ModalBody>
+    <strong>{medicationToDelete?.medicationName}</strong>
+
+    <p className="mt-3">
+      {medicationToDelete?.isActive === false
+        ? t(
+            "Are you sure you want to delete this medication? Its previous dose history will be preserved.",
+            "هل أنت متأكد من حذف هذا الدواء؟ سيتم الاحتفاظ بسجل جرعاته السابقة."
+          )
+        : t(
+            "This medication is currently active. Please deactivate it in Edit Medication before deleting it.",
+            "هذا الدواء نشط حاليًا. يرجى إلغاء تنشيطه من صفحة تعديل الدواء قبل حذفه."
+          )}
+    </p>
+
+    {deleteError && (
+      <Alert color="danger">{deleteError}</Alert>
+    )}
+  </ModalBody>
+
+  <ModalFooter>
+    <button
+      type="button"
+      className="btn btn-secondary"
+      onClick={() => setMedicationToDelete(null)}
+    >
+      {t("Cancel", "إلغاء")}
+    </button>
+
+    {medicationToDelete?.isActive === false ? (
+      <button
+        type="button"
+        className="btn btn-danger"
+        onClick={deleteMedication}
+      >
+        {t("Delete", "حذف")}
+      </button>
+    ) : (
+      <button
+        type="button"
+        className="btn btn-primary"
+        onClick={() => setMedicationToDelete(null)}
+      >
+        {t("Understood", "فهمت")}
+      </button>
+    )}
+  </ModalFooter>
+</Modal>
 
       <Footer />
     </Container>

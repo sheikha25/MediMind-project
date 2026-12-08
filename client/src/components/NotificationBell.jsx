@@ -20,7 +20,11 @@ import {
 } from "react-icons/fa";
 
 import axios from "axios";
-
+import {
+  manageSmartNotifications,
+  dismissSmartNotification,
+  filterUnreadSmartNotifications,
+} from "../utils/smartNotificationManager";
 import notificationSound from "../assets/soft_chime.wav";
 const NotificationBell = () => {
 
@@ -69,6 +73,10 @@ const NotificationBell = () => {
   const [readConnectionIds, setReadConnectionIds] = useState([]);
   const previousConnectionIds = useRef(null);
  const previousDoseIds = useRef(null);
+ const previousSmartIds = useRef({
+  email: null,
+  seen: new Set(),
+});
 const alarmedDoseKeys = useRef(
   new Set(
     JSON.parse(
@@ -200,6 +208,9 @@ await fetchDoseNotifications();
     doseNotifications,
     setDoseNotifications,
   ] = useState([]);
+
+  const [smartNotifications, setSmartNotifications] =
+  useState([]);
 
   const [
     showNotifications,
@@ -340,6 +351,57 @@ useEffect(() => {
   user?.email,
 ]);
 
+
+useEffect(() => {
+  if (!user?.email || user?.role !== "patient") {
+    previousSmartIds.current = {
+      email: null,
+      seen: new Set(),
+    };
+    return;
+  }
+
+  const currentIds = smartNotifications.map(
+    (item) => item.id
+  );
+
+  if (previousSmartIds.current.email !== user.email) {
+    previousSmartIds.current = {
+      email: user.email,
+      seen: new Set(),
+    };
+    return;
+  }
+
+  const seen = previousSmartIds.current.seen;
+
+  const hasNewNotification = currentIds.some(
+    (id) => !seen.has(id)
+  );
+
+  currentIds.forEach((id) => seen.add(id));
+
+  if (
+    hasNewNotification &&
+    user.notificationsEnabled !== false &&
+    localStorage.getItem("medimindSoundMuted") !== "true"
+  ) {
+    const audio = new Audio(notificationSound);
+    audio.volume = 0.5;
+
+    audio.play().catch((error) => {
+      console.warn(
+        "Smart notification sound blocked:",
+        error
+      );
+    });
+  }
+}, [
+  smartNotifications,
+  user?.email,
+  user?.role,
+  user?.notificationsEnabled,
+]);
 
   const markConnectionAsRead = (requestId) => {
     const updated = [
@@ -593,6 +655,20 @@ await axios.post(
           response.data
             ?.notifications || []
         );
+
+        const managedSmartNotifications =
+  manageSmartNotifications(
+    response.data?.smartSuggestions || [],
+    user.email,
+    date
+  );
+
+setSmartNotifications(
+  filterUnreadSmartNotifications(
+    managedSmartNotifications,
+    user.email
+  )
+);
       } catch (error) {
         console.error(
           "Dose notification fetch error:",
@@ -803,10 +879,11 @@ await axios.post(
     );
   };
 
-  const totalNotifications =
-    notifications.length +
-    doseNotifications.length +
-    unreadConnectionResults.length;
+const totalNotifications =
+  notifications.length +
+  doseNotifications.length +
+  unreadConnectionResults.length +
+  smartNotifications.length;
 
   if (
     user?.role !== "patient"
@@ -898,7 +975,7 @@ await axios.post(
           }}
           aria-label={t("Notifications", "الإشعارات")}
         >
-          <FaBell />
+          <FaBell size={32} />
 
           {totalNotifications >
             0 && (
@@ -1020,6 +1097,166 @@ await axios.post(
                   ))}
                 </div>
               )}
+
+{smartNotifications.length > 0 && (
+  <div className="mb-3">
+    <h6 className="mb-3">
+      {t("Smart Notifications", "الإشعارات الذكية")}
+    </h6>
+
+    {smartNotifications.map((item) => (
+      <div
+        key={item.id}
+        className="bell-section border-bottom pb-3 mb-3"
+      >
+        <div className="d-flex align-items-center gap-2 mb-2">
+          <span style={{ fontSize: "20px" }}>✨</span>
+
+          <strong>
+            {t(item.title, item.titleAr)}
+          </strong>
+        </div>
+
+        {item.medicationName && (
+          <div className="fw-semibold mb-2">
+            {item.medicationName}
+          </div>
+        )}
+
+        <p className="mb-2" style={{ fontSize: "13px" }}>
+          {t(item.message, item.messageAr)}
+        </p>
+
+{item.type === "positive-reinforcement" && (
+  <div className="my-3">
+    <small>
+      {t("Previous 3-day period", "الفترة السابقة من 3 أيام")}
+    </small>
+
+    <div className="fw-bold">
+      {item.previousAdherence}%
+    </div>
+
+    <div className="progress mb-3" style={{ height: "8px" }}>
+      <div
+        className="progress-bar bg-secondary"
+        style={{ width: `${item.previousAdherence}%` }}
+      />
+    </div>
+
+    <small>
+      {t("Recent 3-day period", "آخر 3 أيام")}
+    </small>
+
+    <div className="fw-bold text-success">
+      {item.recentAdherence}%
+    </div>
+
+    <div className="progress" style={{ height: "8px" }}>
+      <div
+        className="progress-bar bg-success"
+        style={{ width: `${item.recentAdherence}%` }}
+      />
+    </div>
+  </div>
+)}
+
+        {item.type === "schedule-review" && (
+          <>
+            <div
+              className="d-flex gap-2 my-3"
+              style={{ textAlign: "center" }}
+            >
+              <div
+                className="border rounded p-2 flex-fill"
+              >
+                <small>
+                  {t("Current Schedule", "الموعد الحالي")}
+                </small>
+
+                <div className="fw-bold fs-5">
+                  {item.scheduledTime}
+                </div>
+              </div>
+
+              <div
+                className="border rounded p-2 flex-fill"
+              >
+                <small>
+                  {t("Observed Routine", "الوقت المعتاد المسجل")}
+                </small>
+
+                <div className="fw-bold fs-5">
+                  {item.observedTime}
+                </div>
+
+                {item.nextDay && (
+                  <small>
+                    {t("Next day", "اليوم التالي")}
+                  </small>
+                )}
+              </div>
+            </div>
+
+            <small className="d-block mb-2">
+              {t(
+                `Based on ${item.observations} consistent late recordings.`,
+                `بناءً على ${item.observations} حالات تسجيل متأخرة ومتقاربة في الوقت.`
+              )}
+            </small>
+
+           <small className="text-muted">
+  {t(item.disclaimer, item.disclaimerAr)}
+</small>
+</>
+)}
+
+
+{item.type === "caregiver-support" && (
+  <button
+    type="button"
+    className="btn btn-primary btn-sm mt-2"
+    onClick={() => {
+      sessionStorage.setItem(
+        "medimindOpenCaregiverChat",
+        user.email
+      );
+
+      setShowNotifications(false);
+
+      if (window.location.pathname === "/home") {
+        window.dispatchEvent(
+          new Event("medimind-open-caregiver-chat")
+        );
+      } else {
+        window.location.href = "/home";
+      }
+    }}
+  >
+    {t("Contact Caregiver", "تواصل مع مقدم الرعاية")}
+  </button>
+)}
+
+<button
+  type="button"
+  className="btn btn-outline-primary btn-sm mt-2"
+  onClick={() => {
+    dismissSmartNotification(item, user.email);
+
+    setSmartNotifications((current) =>
+      current.filter(
+        (notification) => notification.id !== item.id
+      )
+    );
+  }}
+>
+  {t("Mark as Read", "تحديد كمقروء")}
+</button>
+
+</div>
+))}
+</div>
+)}
 
               {doseNotifications.length >
                 0 && (
@@ -1157,7 +1394,8 @@ await axios.post(
 
               {notifications.length === 0 &&
 doseNotifications.length === 0 &&
-unreadConnectionResults.length === 0 ? (
+unreadConnectionResults.length === 0 &&
+smartNotifications.length === 0 ? (
   <p className="text-muted mb-0">
     {t("No new notifications.", "لا توجد إشعارات جديدة.")}
   </p>

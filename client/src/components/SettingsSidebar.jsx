@@ -10,7 +10,8 @@ import {
   FiMoon,
   FiShield,
   FiInfo,
-  FiMessageSquare,
+FiMessageSquare, 
+FiAward,
 } from "react-icons/fi";
 
 const SettingsSidebar = () => {
@@ -91,6 +92,16 @@ const SettingsSidebar = () => {
       ar: "المظهر",
       icon: FiMoon,
     },
+
+
+{
+  path: "/settings/achievement-preferences",
+  en: "Achievement Journey",
+  ar: "رحلة الإنجازات",
+  icon: FiAward,
+},
+
+
     {
       path: "/settings/security",
       en: "Security",

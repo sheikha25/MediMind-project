@@ -26,6 +26,8 @@ import ThemeSettings from "./components/ThemeSettings";
 import SecuritySettings from "./components/SecuritySettings";
 import AboutSettings from "./components/AboutSettings";
 import FeedbackSettings from "./components/FeedbackSettings";
+import AchievementPreferences from "./components/AchievementPreferences";
+import AchievementJourney from "./components/AchievementJourney";
 import EditMedication from "./components/EditMedication";
 import CaregiverLinkPatient from "./components/CaregiverLinkPatient";
 import LinkPatient from "./components/LinkPatient";
@@ -37,6 +39,39 @@ import CaregiverNotificationSettings from "./components/CaregiverNotificationSet
 import { Navigate } from "react-router-dom";
 import { BrowserRouter, Routes, Route } from "react-router-dom";
 import { Container } from "reactstrap";
+import FloatingChatbot from "./components/FloatingChatbot";
+import { useLocation } from "react-router-dom";
+
+
+const PatientFloatingChatbot = () => {
+  const { pathname } = useLocation();
+
+ const allowedPages = [
+  // Patient pages
+  "/home",
+  "/medications",
+  "/reports",
+  "/analytics",
+  "/achievements",
+  "/settings",
+  "/caregiver",
+
+  // Caregiver pages
+  "/caregiver-home",
+  "/caregiver-reports",
+  "/caregiver-analytics",
+  "/caregiver-settings",
+  "/caregiver-link-patient",
+];
+
+  const shouldShow = allowedPages.some(
+    (path) =>
+      pathname === path ||
+      pathname.startsWith(`${path}/`)
+  );
+
+  return shouldShow ? <FloatingChatbot /> : null;
+};
 
 function App() {
   useEffect(() => {
@@ -65,6 +100,10 @@ function App() {
           <Route path="/medications/add" element={<Addmedication />}/>
           <Route path="/reports" element={<Reports />} />
           <Route path="/analytics" element={<Analytics />}/>
+          <Route
+  path="/achievements"
+  element={<AchievementJourney />}
+/>
           <Route path="/caregiver" element={<PatientCaregiver />}/>
           
           <Route path="/caregiver-home" element={<CaregiverHome />}/>
@@ -113,7 +152,7 @@ function App() {
   />
 </Route>
 
-{/* Redirect the old notification URL */}
+{/* Redirecting the old notification URL */}
 <Route
   path="/caregiver-notifications"
   element={
@@ -160,6 +199,7 @@ function App() {
   <Route path="daily-routine" element={<DailyRoutineSettings />} />
   <Route path="language" element={<LanguageSettings />} />
   <Route path="theme" element={<ThemeSettings />} />
+  <Route path="achievement-preferences" element={<AchievementPreferences />}/>
   <Route path="security" element={<SecuritySettings />} />
   <Route path="about" element={<AboutSettings />} />
   <Route path="feedback" element={<FeedbackSettings />} />
@@ -170,6 +210,8 @@ function App() {
           <Route path="/caregiver-link-patient" element={<LinkPatient />}/>
           <Route path="/caregiver" element={<PatientCaregiver />}/>
           </Routes>
+
+          <PatientFloatingChatbot />
       </BrowserRouter>
     </Container>
   );

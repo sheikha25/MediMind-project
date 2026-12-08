@@ -16,6 +16,94 @@ import { useSelector } from "react-redux";
 import { useNavigate } from "react-router-dom";
 import Footer from "./Footer";
 import Header from "./Header";
+import AchievementGallery from "./AchievementGallery";
+import AchievementCelebration from "./AchievementCelebration";
+import {
+  Pill,
+  CalendarCheck2,
+  Flame,
+  HeartPulse,
+  Shield,
+  UserRound,
+  BadgeCheck,
+  Mail,
+  Phone,
+  MessageCircle,
+  ShieldCheck,
+} from "lucide-react";
+
+import CaregiverChat from "./CaregiverChat";
+import useUnreadMessages from "./useUnreadMessages";
+const badgeDesigns = {
+  little_healer: { Icon: Pill, color: "#3C78C5", light: "#B9DDFF", dark: "#17396F" },
+  routine_guardian: { Icon: CalendarCheck2, color: "#238E99", light: "#B4F4E9", dark: "#104C60" },
+  streak_royalty: { Icon: Flame, color: "#8062BC", light: "#E6C8FF", dark: "#42236F" },
+  medication_master: { Icon: HeartPulse, color: "#2C9E8E", light: "#AEF3D7", dark: "#13564E" },
+  monthly_champion: { Icon: CalendarCheck2, color: "#5179BF", light: "#C8DEFF", dark: "#23416D" },
+  dedication_legend: { Icon: Shield, color: "#D69A26", light: "#FFE69B", dark: "#7E460C" },
+};
+
+
+const DashboardAchievementArt = ({ badge, design }) => {
+  const id = badge.id;
+  const Icon = design.Icon;
+  const golden = id === "dedication_legend";
+  const gradientId = `mm-dashboard-shield-${id}`;
+  const innerId = `mm-dashboard-inset-${id}`;
+  const metalId = `mm-dashboard-metal-${id}`;
+
+  return (
+    <span className={`mm-badge-art ${badge.unlocked ? "is-unlocked" : "is-locked"} ${golden ? "is-golden" : ""}`}>
+      <svg viewBox="0 0 156 158" className="mm-badge-svg" aria-hidden="true">
+        <defs>
+          <linearGradient id={metalId} x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0%" stopColor="#ffffff" />
+            <stop offset="23%" stopColor={golden ? "#FFF3C5" : "#DFE9FA"} />
+            <stop offset="48%" stopColor={golden ? "#CE9228" : "#849CB7"} />
+            <stop offset="78%" stopColor={golden ? "#FFF8DA" : "#EAF4FF"} />
+            <stop offset="100%" stopColor={golden ? "#AD721E" : "#8A9CAD"} />
+          </linearGradient>
+          <linearGradient id={gradientId} x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0%" stopColor={design.light} />
+            <stop offset="33%" stopColor={design.color} />
+            <stop offset="100%" stopColor={design.dark} />
+          </linearGradient>
+          <linearGradient id={innerId} x1="0" y1="0" x2="0.8" y2="1">
+            <stop offset="0%" stopColor={design.color} />
+            <stop offset="100%" stopColor={design.dark} />
+          </linearGradient>
+        </defs>
+        {/* Decorative laurel branches behind the central shield */}
+        <g fill={golden ? "#DEB15C" : "#B7C6D8"} stroke={golden ? "#996A24" : "#7691AF"} strokeWidth="0.7" opacity=".95">
+          {Array.from({ length: 5 }, (_, i) => (
+            <g key={i}>
+              <ellipse cx={28 - i * 2} cy={57 + i * 12} rx="6" ry="14" transform={`rotate(${-39 + i * 6} ${28 - i * 2} ${57 + i * 12})`} />
+              <ellipse cx={128 + i * 2} cy={57 + i * 12} rx="6" ry="14" transform={`rotate(${39 - i * 6} ${128 + i * 2} ${57 + i * 12})`} />
+            </g>
+          ))}
+        </g>
+        {/* Multi-layer shield: bevel, body, inset, and shine */}
+        <path d="M78 8 L130 38 L129 91 Q125 116 78 145 Q31 116 27 91 L26 38 Z" fill={`url(#${metalId})`} stroke={golden ? "#9C671D" : "#7393B8"} strokeWidth="2.2" />
+        <path d="M78 17 L121 43 L120 88 Q117 108 78 134 Q39 108 36 88 L35 43 Z" fill={`url(#${gradientId})`} stroke={golden ? "#FFECC0" : "#E8F5FF"} strokeWidth="2.2" />
+        <path d="M78 26 L112 47 L111 85 Q109 103 78 124 Q47 103 45 85 L44 47 Z" fill={`url(#${innerId})`} stroke={golden ? "#FFE49C" : "#A8D7FF"} strokeOpacity=".85" strokeWidth="1.4" />
+        <path d="M44 47 L78 26 L112 47 L112 53 Q78 42 44 69 Z" fill="#ffffff" opacity=".16" />
+        <path d="M78 12 L125 40 L124 89" fill="none" stroke="#ffffff" strokeOpacity=".65" strokeWidth="2" />
+        <path d="M47 98 Q60 113 78 125" fill="none" stroke="#ffffff" strokeOpacity=".20" strokeWidth="2" />
+        <path d="M78 36 L81 43 L88 46 L81 49 L78 56 L75 49 L68 46 L75 43 Z" fill="#ffffff" opacity=".85" />
+        {golden && <path d="M53 22 L59 8 L71 18 L78 3 L86 18 L97 8 L103 22 Z" fill="#F7D06A" stroke="#9E6B25" strokeWidth="1.5" />}
+        {/* Banner base, no baked-in badge names */}
+        <path d="M14 112 Q78 101 142 112 L135 133 Q78 121 21 133 Z" fill={`url(#${metalId})`} stroke={golden ? "#B37C25" : "#849EB8"} strokeWidth="1.6" />
+        <path d="M26 116 Q78 109 130 116 L127 126 Q78 119 29 126 Z" fill={design.color} opacity=".92" />
+        <path d="M16 121 L7 130 L25 134 L27 125 Z" fill={design.dark} />
+        <path d="M140 121 L149 130 L131 134 L129 125 Z" fill={design.dark} />
+        <circle cx="78" cy="135" r="6" fill={golden ? "#FFE29C" : "#EAF6FF"} stroke={design.color} strokeWidth="2" />
+      </svg>
+      <span className="mm-badge-art-symbol"><Icon size={40} strokeWidth={1.8} aria-hidden="true" /></span>
+    </span>
+  );
+};
+
+
 
 const Home = () => {
   const [language, setLanguage] = useState(
@@ -42,7 +130,123 @@ const t = (english, arabic) =>
   );
 
   const navigate = useNavigate();
+const [achievements, setAchievements] = useState([]);
+const [gamificationEnabled, setGamificationEnabled] = useState(true);
+const gamificationKey = user?.email
+  ? `medimindGamification:${user.email.trim().toLowerCase()}`
+  : null;
 
+useEffect(() => {
+  const syncGamification = () => {
+    setGamificationEnabled(
+      !gamificationKey || localStorage.getItem(gamificationKey) !== "false"
+    );
+  };
+  syncGamification();
+  window.addEventListener("medimind-gamification-change", syncGamification);
+  window.addEventListener("storage", syncGamification);
+  return () => {
+    window.removeEventListener("medimind-gamification-change", syncGamification);
+    window.removeEventListener("storage", syncGamification);
+  };
+}, [gamificationKey]);
+
+
+
+const earnedAchievements = achievements.filter(
+  (badge) => badge.unlocked
+);
+
+const featuredBadge =
+  earnedAchievements.find(
+    (badge) => badge.id === "dedication_legend"
+  ) ||
+  [...earnedAchievements].sort(
+    (a, b) =>
+      new Date(b.unlockedAt || 0) -
+      new Date(a.unlockedAt || 0)
+  )[0] ||
+  null;
+
+const featuredBadgeDesign = featuredBadge
+  ? badgeDesigns[featuredBadge.id] || badgeDesigns.little_healer
+  : null;
+
+
+const [achievementQueue, setAchievementQueue] = useState([]);
+
+
+const [journeyEnabled, setJourneyEnabled] = useState(false);
+
+useEffect(() => {
+  const syncJourney = () => {
+    const email = user?.email?.trim().toLowerCase();
+
+    if (!email) {
+      setJourneyEnabled(false);
+      setAchievementQueue([]);
+      return;
+    }
+
+    const joined =
+      localStorage.getItem(
+        `medimindAchievementJourney:${email}`
+      ) === "joined";
+
+    const enabled =
+      localStorage.getItem(
+        `medimindGamification:${email}`
+      ) !== "false";
+
+    const active = joined && enabled;
+
+    setJourneyEnabled(active);
+
+    if (!active) {
+      setAchievementQueue([]);
+    }
+  };
+
+  syncJourney();
+
+  window.addEventListener(
+    "medimind-gamification-change",
+    syncJourney
+  );
+  window.addEventListener("storage", syncJourney);
+
+  return () => {
+    window.removeEventListener(
+      "medimind-gamification-change",
+      syncJourney
+    );
+    window.removeEventListener("storage", syncJourney);
+  };
+}, [user?.email]);
+
+
+const isAchievementJourneyEnabled = () => {
+  if (!user?.email) return false;
+
+  const email = user.email.trim().toLowerCase();
+
+  const choice = localStorage.getItem(
+    `medimindAchievementJourney:${email}`
+  );
+
+  const enabled = localStorage.getItem(
+    `medimindGamification:${email}`
+  );
+
+  return choice === "joined" && enabled !== "false";
+};
+
+
+const [chatOpen, setChatOpen] = useState(false);
+const { getUnreadCount } = useUnreadMessages(
+  user?.email,
+  "medimindSoundMuted"
+);
   const [todayDoses, setTodayDoses] =
     useState([]);
 
@@ -64,6 +268,42 @@ const t = (english, arabic) =>
 
   const [myCaregiver, setMyCaregiver] =
   useState(null);
+
+  useEffect(() => {
+  const openCaregiverChat = () => {
+    const requestedEmail = sessionStorage.getItem(
+      "medimindOpenCaregiverChat"
+    );
+
+    if (
+      !user?.email ||
+      requestedEmail !== user.email ||
+      !myCaregiver
+    ) {
+      return;
+    }
+
+    setChatOpen(true);
+
+    sessionStorage.removeItem(
+      "medimindOpenCaregiverChat"
+    );
+  };
+
+  openCaregiverChat();
+
+  window.addEventListener(
+    "medimind-open-caregiver-chat",
+    openCaregiverChat
+  );
+
+  return () => {
+    window.removeEventListener(
+      "medimind-open-caregiver-chat",
+      openCaregiverChat
+    );
+  };
+}, [user?.email, myCaregiver]);
 
 const [
   isLoadingCaregiver,
@@ -175,6 +415,30 @@ const formatTime = (time) => {
     }
   };
 
+
+const loadAchievements = async () => {
+  if (!user?.email) {
+    setAchievements([]);
+    return;
+  }
+
+  try {
+    const response = await axios.get(
+      `http://localhost:3002/patient/achievements/${encodeURIComponent(user.email)}`
+    );
+
+    setAchievements(
+      response.data?.achievements || []
+    );
+  } catch (error) {
+    console.error(
+      "Unable to load achievements:",
+      error
+    );
+    setAchievements([]);
+  }
+};
+
   const loadMyCaregiver = async () => {
   if (!user?.email) {
     return;
@@ -206,9 +470,13 @@ const formatTime = (time) => {
 
 
 
-  useEffect(() => {
+useEffect(() => {
+  setAchievements([]);
+  setAchievementQueue([]);
+
   loadTodayDoses();
   loadMyCaregiver();
+  loadAchievements();
 }, [user?.email]);
 
   const handleDoseStatus = async (
@@ -250,6 +518,29 @@ const formatTime = (time) => {
       );
 
       setDoseMessageType("success");
+
+const progress = response.data?.achievementProgress;
+
+if (progress?.achievements) {
+  setAchievements(progress.achievements);
+}
+
+
+if (
+  isAchievementJourneyEnabled() &&
+  progress?.newlyUnlocked?.length
+) {
+  setAchievementQueue((current) => [
+    ...current,
+    ...progress.newlyUnlocked.filter(
+      (badge) =>
+        badge.unlocked &&
+        !current.some((item) => item.id === badge.id)
+    ),
+  ]);
+}
+
+
     } catch (error) {
       console.error(
         "Update dose status error:",
@@ -611,15 +902,81 @@ body.dark-theme .patient-home-page .medication-dosage,
   color: #f1f5f9 !important;
 }
 
+
+ /* Achievement shield beside welcome name */
+.mm-dashboard-earned {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 69px;
+  height: 71px;
+  text-decoration: none;
+  transition: transform .2s ease;
+}
+.mm-dashboard-earned:hover { transform: translateY(-3px); }
+.mm-dashboard-earned:focus-visible {
+  outline: 3px solid #4389d5;
+  outline-offset: 3px;
+  border-radius: 12px;
+}
+.mm-dashboard-earned .mm-badge-art {
+  position: relative;
+  display: block;
+  width: 69px;
+  height: 71px;
+  filter: drop-shadow(0 3px 4px rgba(20,50,90,.25));
+}
+.mm-dashboard-earned .mm-badge-svg { width: 100%; height: 100%; display: block; }
+.mm-dashboard-earned .mm-badge-art-symbol {
+  position: absolute;
+  left: 50%;
+  top: 49%;
+  transform: translate(-50%, -50%);
+  color: #f8fcff;
+  display: flex;
+}
+.mm-dashboard-earned .mm-badge-art-symbol svg {
+  width: 23px;
+  height: 23px;
+  filter: drop-shadow(0 1px 1px rgba(0,20,55,.5));
+}
+.mm-dashboard-earned .is-golden .mm-badge-art-symbol { color: #fff5cc; }
+@media (prefers-reduced-motion: reduce) {
+  .mm-dashboard-earned { transition: none; }
+}
+
       `}</style>
 
 
       <Row className="p-4 align-items-center justify-content-between">
         <Col md="6">
-          <h4 className="mt-3">
-           {t("Welcome Back,", "مرحبًا بعودتك،")}{" "}
-{user?.name || t("User", "مستخدم")}
-          </h4>
+          
+<div className="d-flex align-items-center flex-wrap gap-2 mt-3">
+
+  <h4 className="mb-0">
+    {t("Welcome Back,", "مرحبًا بعودتك،")}{" "}
+    {user?.name || t("User", "مستخدم")}
+  </h4>
+
+  
+{journeyEnabled && featuredBadge && featuredBadgeDesign && (
+  <a
+    href="/achievements"
+    className="mm-dashboard-earned"
+    title={isArabic ? featuredBadge.nameAr : featuredBadge.name}
+    aria-label={t("Achievement", "إنجاز") + ": " + (isArabic ? featuredBadge.nameAr : featuredBadge.name)}
+    onClick={(event) => {
+      event.preventDefault();
+      navigate("/achievements");
+    }}
+  >
+    <DashboardAchievementArt badge={featuredBadge} design={featuredBadgeDesign} />
+  </a>
+)}
+
+</div>
+
 
          <p
   className="text-muted mb-0"
@@ -834,114 +1191,251 @@ body.dark-theme .patient-home-page .medication-dosage,
         </Col>
       </Row>
 
-<Row className="px-4 pb-2">
+<Row className="px-4 pb-3">
   <Col>
     <Card className="dashboard-card">
-      <CardBody>
-        <div className="d-flex justify-content-between align-items-center flex-wrap gap-3">
-          <div>
-            <h4 className="mb-2">
+      <CardBody className="p-3">
+
+        {/* Card heading */}
+        <div className="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-4">
+          <h4 className="mb-0">
             {t("My Caregiver", "مقدم الرعاية الخاص بي")}
-            </h4>
+          </h4>
 
-            {isLoadingCaregiver ? (
-              <p className="text-muted mb-0">
-                {t("Loading caregiver...", "جارٍ تحميل بيانات مقدم الرعاية...")}
-              </p>
-            ) : myCaregiver ? (
-              <>
-                <div className="d-flex align-items-center flex-wrap gap-2 mb-2">
-                  <h5 className="mb-0">
-                    {myCaregiver.name}
-                  </h5>
+          {!isLoadingCaregiver && myCaregiver && (
+            <span className="badge bg-success rounded-pill">
+              {t("● Connected", "● مرتبط")}
+            </span>
+          )}
+        </div>
 
-                  {myCaregiver.professionalVerificationStatus ===
-                    "Verified" && (
-                    <span className="badge bg-primary">
-                     {t("✓ Verified", "✓ موثّق")}
-                    </span>
-                  )}
+        {isLoadingCaregiver ? (
+          <p className="text-muted mb-0">
+            {t(
+              "Loading caregiver...",
+              "جارٍ تحميل بيانات مقدم الرعاية..."
+            )}
+          </p>
+        ) : myCaregiver ? (
+          <>
+            <Row className="align-items-center g-4">
+
+              {/* Caregiver identity */}
+              <Col lg="4" md="6">
+                <div className="d-flex align-items-center gap-3">
+
+                  <div
+                    className="d-flex align-items-center justify-content-center"
+                    style={{
+                      width: "76px",
+                      height: "76px",
+                      borderRadius: "50%",
+                      background: "rgba(59, 130, 246, 0.12)",
+                      color: "#3986e8",
+                      flexShrink: 0,
+                    }}
+                  >
+                    <UserRound size={38} strokeWidth={1.7} />
+                  </div>
+
+                  <div style={{ minWidth: 0 }}>
+                    <h5
+  className="mb-1"
+  style={{
+    overflowWrap: "anywhere",
+    fontWeight: "700",
+    color: "inherit",
+    textTransform: "capitalize",
+  }}
+>
+  {myCaregiver.name}
+</h5>
+
+                    {myCaregiver.professionalVerificationStatus ===
+                      "Verified" && (
+                      <div
+                        className="d-flex align-items-center gap-1 mb-1"
+                        style={{
+                          color: "#3986e8",
+                          fontSize: "15px",
+                          fontWeight: "600",
+                        }}
+                      >
+                        <BadgeCheck size={18} />
+                        {t("Verified Caregiver", "مقدم رعاية موثّق")}
+                      </div>
+                    )}
+
+                    <div className="text-muted">
+                      {myCaregiver.relationship === "Caregiver"
+                        ? t("Caregiver", "مقدم رعاية")
+                        : myCaregiver.relationship}
+                    </div>
+                  </div>
                 </div>
+              </Col>
 
-                {myCaregiver.relationship && (
-                  <p className="text-muted mb-1">
-                    {t("Relationship:", "صلة القرابة:")}{" "}
-                    {myCaregiver.relationship}
-                  </p>
-                )}
+              {/* Contact information */}
+              <Col lg="4" md="6">
 
                 {myCaregiver.email && (
-                  <p className="text-muted mb-1">
-                    {t("Email:", "البريد الإلكتروني:")} {myCaregiver.email}
-                  </p>
+                  <div className="d-flex align-items-center gap-3 mb-3">
+                    <Mail
+                      size={23}
+                      color="#3986e8"
+                      style={{ flexShrink: 0 }}
+                    />
+
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ fontSize: "14px", opacity: 0.75 }}>
+                        {t("Email address", "البريد الإلكتروني")}
+                      </div>
+
+                      <div
+                        dir="ltr"
+                        style={{
+                          fontSize: "17px",
+                          fontWeight: "500",
+                          overflowWrap: "anywhere",
+                          textAlign: isArabic ? "right" : "left",
+                        }}
+                      >
+                        {myCaregiver.email}
+                      </div>
+                    </div>
+                  </div>
                 )}
 
                 {myCaregiver.phoneNumber && (
-                  <p className="text-muted mb-0">
-                    {t("Phone:", "رقم الهاتف:")}{" "}
-                    {myCaregiver.phoneNumber}
-                  </p>
+                  <div className="d-flex align-items-center gap-3">
+                    <Phone
+                      size={23}
+                      color="#3986e8"
+                      style={{ flexShrink: 0 }}
+                    />
+
+                    <div>
+                      <div style={{ fontSize: "14px", opacity: 0.75 }}>
+                        {t("Phone number", "رقم الهاتف")}
+                      </div>
+
+                      <div dir="ltr" style={{ fontSize: "17px" }}>
+                        {myCaregiver.phoneNumber}
+                      </div>
+                    </div>
+                  </div>
                 )}
+              </Col>
+
+              {/* Medication management permission */}
+              <Col lg="4">
                 <div
-  className="mt-3 d-flex align-items-center gap-2"
->
-  <span
-    className="text-muted"
-    style={{
-      fontSize: "14px",
-      fontWeight: "500",
-    }}
-  >
-  {t("Medication Management:", "إدارة الأدوية:")}
-  </span>
+                  className="p-3"
+                  style={{
+                    background: "rgba(59, 130, 246, 0.07)",
+                    border: "1px solid rgba(59, 130, 246, 0.18)",
+                    borderRadius: "12px",
+                  }}
+                >
+                  <div className="d-flex align-items-center gap-2 mb-2">
+                    <ShieldCheck
+                      size={24}
+                      color="#3986e8"
+                      style={{ flexShrink: 0 }}
+                    />
 
-  {myCaregiver.medicationManagementPermission ? (
-    <span className="badge bg-success">
-     {t("✓ Allowed", "✓ مسموح")}
-    </span>
-  ) : (
-    <span className="badge bg-secondary">
-     {t("Not Allowed", "غير مسموح")}
-    </span>
-  )}
-</div>
-              </>
-            ) : (
-              <>
-                <h5 className="mb-1">
-                 {t("No caregiver connected yet", "لا يوجد مقدم رعاية مرتبط حاليًا")}
-                </h5>
+                    <strong style={{ fontSize: "17px" }}>
+                      {t(
+                        "Medication Management",
+                        "إدارة الأدوية"
+                      )}
+                    </strong>
+                  </div>
 
-                <p className="text-muted mb-0">
-                 {t(
-  "Connect with a caregiver to receive additional support.",
-  "ارتبط بمقدم رعاية للحصول على دعم إضافي."
-)}
-                </p>
-              </>
-            )}
-          </div>
+                  <div className="mb-2" style={{ fontSize: "14px", opacity: 0.8 }}>
+                    {t(
+                      "Caregiver access permissions",
+                      "صلاحيات مقدم الرعاية"
+                    )}
+                  </div>
 
-          {!isLoadingCaregiver && (
-            <Button style={{
-  fontSize: "19px",
-  fontWeight: "600",
-  padding: "13px 22px",
-  borderRadius: "10px",
-  lineHeight: "1.5",
-}}
-color="primary"
-              outline={Boolean(myCaregiver)}
-              onClick={() =>
-                navigate("/caregiver")
-              }
+                  <span
+                    className={`badge ${
+                      myCaregiver.medicationManagementPermission
+                        ? "bg-success"
+                        : "bg-secondary"
+                    }`}
+                  >
+                    {myCaregiver.medicationManagementPermission
+                      ? t("Allowed", "مسموح")
+                      : t("Not Allowed", "غير مسموح")}
+                  </span>
+                </div>
+              </Col>
+            </Row>
+
+            {/* Action buttons */}
+            <div
+              className="d-flex justify-content-end flex-wrap gap-3 mt-3 pt-3"
+              style={{
+                borderTop: "1px solid rgba(148, 163, 184, 0.25)",
+              }}
             >
-              {myCaregiver
-                ? t("View Caregiver", "عرض مقدم الرعاية")
-                : t("Find a Caregiver", "البحث عن مقدم رعاية")}
+              <Button
+                color="primary"
+                onClick={() => setChatOpen(true)}
+                className="d-flex align-items-center justify-content-center gap-2"
+                style={{ borderRadius: "10px" }}
+              >
+                <MessageCircle size={20} />
+
+                {t("Messages", "الرسائل")}
+
+                {getUnreadCount(myCaregiver.email) > 0 && (
+                  <span className="badge rounded-pill bg-danger">
+                    {getUnreadCount(myCaregiver.email)}
+                  </span>
+                )}
+              </Button>
+
+              <Button
+                color="primary"
+                outline
+                onClick={() => navigate("/caregiver")}
+                className="d-flex align-items-center justify-content-center gap-2"
+                style={{ borderRadius: "10px" }}
+              >
+                <UserRound size={20} />
+                {t("View Caregiver", "عرض مقدم الرعاية")}
+              </Button>
+            </div>
+          </>
+        ) : (
+          <div className="text-center py-4">
+            <UserRound size={42} color="#3986e8" />
+
+            <h5 className="mt-3">
+              {t(
+                "No caregiver connected yet",
+                "لا يوجد مقدم رعاية مرتبط حاليًا"
+              )}
+            </h5>
+
+            <p className="text-muted">
+              {t(
+                "Connect with a caregiver to receive additional support.",
+                "ارتبط بمقدم رعاية للحصول على دعم إضافي."
+              )}
+            </p>
+
+            <Button
+              color="primary"
+              onClick={() => navigate("/caregiver")}
+            >
+              {t("Find a Caregiver", "البحث عن مقدم رعاية")}
             </Button>
-          )}
-        </div>
+          </div>
+        )}
       </CardBody>
     </Card>
   </Col>
@@ -1208,8 +1702,34 @@ color="primary"
           </Card>
         </Col>
       </Row>
+
+
+{/* ACHIEVEMENT CELEBRATION */}
+     
+<AchievementCelebration
+  achievement={
+    journeyEnabled ? achievementQueue[0] || null : null
+  }
+  language={language}
+  onClose={() =>
+    setAchievementQueue((current) =>
+      current.slice(1)
+    )
+  }
+/>
+
+<CaregiverChat
+  isOpen={chatOpen}
+  toggle={() => setChatOpen(false)}
+  userEmail={user?.email}
+  otherEmail={myCaregiver?.email}
+  otherName={myCaregiver?.name}
+  isArabic={isArabic}
+  theme={localStorage.getItem("medimind-theme") || "light"}
+/>
       <Footer />
     </Container>
+
   );
 };
 

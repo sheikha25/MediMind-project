@@ -4,6 +4,11 @@ import { useDispatch, useSelector } from "react-redux";
 import { updateUser } from "../features/UserSlice";
 import axios from "axios";
 import { useNavigate } from "react-router-dom";
+import {
+  MEAL_TIME_RULES,
+  isWithinMealRange,
+   getRoutineGapWarnings,
+} from "./mealTimeRules";
 
 const primaryBlue = "#17418C";
 
@@ -50,6 +55,8 @@ const DailyRoutineSetup = () => {
 
   const [dailyRoutine, setDailyRoutine] =
     useState(initialRoutine);
+
+    const routineGapWarnings = getRoutineGapWarnings(dailyRoutine);
 
   const [currentStep, setCurrentStep] = useState(1);
   const [loading, setLoading] = useState(false);
@@ -397,19 +404,19 @@ const response = await axios.put(
   
   // Recommended meal times (guidance only).
   const recommendedMealTimes = {
-    breakfast: t(
-      "Recommended: 7:00 AM – 8:00 AM",
-      "الوقت المقترح: ٧:٠٠ – ٨:٠٠ صباحًا"
-    ),
-    lunch: t(
-      "Recommended: 12:00 PM – 1:00 PM",
-      "الوقت المقترح: ١٢:٠٠ – ١:٠٠ ظهرًا"
-    ),
-    dinner: t(
-      "Recommended: 6:00 PM – 7:00 PM",
-      "الوقت المقترح: ٦:٠٠ – ٧:٠٠ مساءً"
-    ),
-  };
+  breakfast: t(
+    "Recommended: 7:00 AM – 8:00 AM",
+    "الوقت المقترح: ٧:٠٠ – ٨:٠٠ صباحًا"
+  ),
+  lunch: t(
+    "Recommended: 12:00 PM – 1:00 PM",
+    "الوقت المقترح: ١٢:٠٠ – ١:٠٠ ظهرًا"
+  ),
+  dinner: t(
+    "Recommended: 6:00 PM – 7:00 PM",
+    "الوقت المقترح: ٦:٠٠ – ٧:٠٠ مساءً"
+  ),
+};
 
   // Render one exact time input per activity.
   const renderTimeFields = (activity) => (
@@ -470,18 +477,75 @@ const response = await axios.put(
         />
       </label>
 
-      {recommendedMealTimes[activity.key] && (
-        <p
+{MEAL_TIME_RULES[activity.key] && (
+  <>
+    <p
+      style={{
+        color: "var(--dr-muted, #58759C)",
+        fontSize: "14px",
+        marginTop: "10px",
+        marginBottom: 0,
+      }}
+    >
+      ⏰ {t("Recommended:", "الوقت المقترح:")}{" "}
+      {isArabic
+        ? MEAL_TIME_RULES[activity.key].labelAr
+        : MEAL_TIME_RULES[activity.key].label}
+    </p>
+
+    {dailyRoutine[activity.key] &&
+      !isWithinMealRange(
+        activity.key,
+        dailyRoutine[activity.key]
+      ) && (
+        <div
+          role="status"
           style={{
-            color: "#58759C",
-            fontSize: "13px",
+            background: "#FFF7E6",
+            color: "#92400E",
+            borderRadius: "8px",
+            padding: "10px 12px",
             marginTop: "10px",
-            marginBottom: 0,
+            fontSize: "13px",
+            lineHeight: 1.6,
           }}
         >
-          ⏰ {recommendedMealTimes[activity.key]}
-        </p>
+⚠️ {t(
+  `We recommend scheduling ${getActivityLabel(activity.key).toLowerCase()} between ${MEAL_TIME_RULES[activity.key].label}.`,
+  `ننصح بتحديد موعد ${getActivityLabel(activity.key)} خلال الفترة ${MEAL_TIME_RULES[activity.key].labelAr}.`
+)}
+        </div>
       )}
+  </>
+)}
+
+
+{routineGapWarnings
+  .filter((warning) =>
+  warning.from === "wake"
+    ? activity.key === "wake"
+    : warning.to === activity.key
+)
+  .map((warning) => (
+    <div
+      key={`${warning.from}-${warning.to}`}
+      role="status"
+      style={{
+        background: "#FFF7E6",
+        color: "#92400E",
+        borderRadius: "8px",
+        padding: "10px 12px",
+        marginTop: "10px",
+        fontSize: "13px",
+        lineHeight: 1.6,
+      }}
+    >
+      ⚠️ {t(
+        `We recommend allowing at least ${warning.minMinutes} minutes between ${getActivityLabel(warning.from).toLowerCase()} and ${getActivityLabel(warning.to).toLowerCase()}. Your current gap is ${warning.actualMinutes} minute(s).`,
+        `ننصح بترك فترة لا تقل عن ${warning.minMinutes} دقيقة بين ${getActivityLabel(warning.from)} و${getActivityLabel(warning.to)}. الفترة الحالية هي ${warning.actualMinutes} دقيقة.`
+      )}
+    </div>
+  ))}
     </div>
   );
 
@@ -676,6 +740,40 @@ const response = await axios.put(
             marginBottom: "35px",
           }}
         >
+
+
+{currentStep === 1 && (
+  <div style={{ marginBottom: "25px" }}>
+    <h2
+      style={{
+        color: primaryBlue,
+        fontSize: "clamp(24px, 4vw, 32px)",
+        fontWeight: 800,
+        marginBottom: "10px",
+      }}
+    >
+      {t("Welcome,", "مرحبًا،")}{" "}
+      {user?.name?.trim() || t("to MediMind", "بك في ميدي مايند")}!
+      💙
+    </h2>
+
+    <p
+      style={{
+        color: "#58759C",
+        fontSize: "16px",
+        lineHeight: 1.7,
+        maxWidth: "600px",
+        margin: "0 auto",
+      }}
+    >
+      {t(
+        "Let's set up your daily routine to help you stay on track with your medications.",
+        "لنقم بإعداد روتينك اليومي لمساعدتك على الالتزام بمواعيد أدويتك."
+      )}
+    </p>
+  </div>
+)}
+
           <div
             style={{
               width: "78px",

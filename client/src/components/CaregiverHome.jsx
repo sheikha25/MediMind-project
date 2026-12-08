@@ -1,4 +1,4 @@
-import { useEffect, useState, } from "react";
+import { useEffect, useState, useRef } from "react";
 import omanMedications from "../data/omanmedications.json";
 import { Container, Row, Col, Card, CardBody, Button, Modal, ModalHeader, ModalBody, ModalFooter, Alert, Progress, Input} from "reactstrap";
 
@@ -7,11 +7,15 @@ import { useSelector, } from "react-redux";
 import { useNavigate, useLocation, } from "react-router-dom";
 import Footer from "./Footer";
 import axios from "axios";
-
+import { createPortal } from "react-dom";
 import CaregiverHeader from "./CaregiverHeader";
 import { FiEdit2, FiTrash2 } from "react-icons/fi";
 import lightBackground from "../assets/medimind-bg-light.png";
 import darkBackground from "../assets/medimind-bg-dark.png";
+import CaregiverChat from "./CaregiverChat";
+import useUnreadMessages from "./useUnreadMessages";
+import { createWorker } from "tesseract.js";
+import { parsePrescription } from "../utils/prescriptionParser";
 
 const caregiverMessages = [
   {
@@ -88,6 +92,17 @@ const caregiverMedicationOptions = omanMedications.filter(
     medication.tradeName.trim() !== ""
 );
 
+const caregiverOcrMedicationOptions =
+  caregiverMedicationOptions.map((medication) => ({
+    id: medication.id,
+    name: medication.tradeName.trim(),
+    strength: medication.medicationStrength,
+    form: medication.dosageForm,
+    activeIngredient1: medication.activeIngredient1 || "",
+    activeIngredient2: medication.activeIngredient2 || "",
+    needsReview: medication.dataQualityNeedsReview,
+  }));
+
 const caregiverDosageUnits = {
   Tablet: ["tablet", "tablets", "mg", "mcg", "IU"],
   Capsule: ["capsule", "capsules", "mg", "mcg", "IU"],
@@ -148,6 +163,13 @@ const CaregiverHome = () => {
 
   const [theme, setTheme] = useState(() => localStorage.getItem("medimind-theme") === "dark" ? "dark" : "light");
   const isArabic = language === "ar";
+
+  const [appAlert, setAppAlert] = useState(null);
+
+const showAlert = (message, color = "warning") => {
+  setAppAlert({ message, color });
+};
+
   useEffect(() => {
     const syncTheme = () => setTheme(localStorage.getItem("medimind-theme") === "dark" ? "dark" : "light");
     window.addEventListener("medimind-theme-change", syncTheme);
@@ -250,6 +272,10 @@ const CaregiverHome = () => {
     setDashboardDoses,
   ] = useState([]);
 
+  const [weeklyDoses, setWeeklyDoses] = useState([]);
+const [weekDates, setWeekDates] = useState([]);
+const [selectedOverviewDate, setSelectedOverviewDate] = useState("");
+
   const [
     isLoadingDashboardData,
     setIsLoadingDashboardData,
@@ -259,11 +285,84 @@ const CaregiverHome = () => {
     dashboardDataMessage,
     setDashboardDataMessage,
   ] = useState("");
+const [replacementPatient, setReplacementPatient] = useState(null);
+const [replacementReason, setReplacementReason] = useState("");
+const [replacementSubmitting, setReplacementSubmitting] = useState(false);
+const [replacementMessage, setReplacementMessage] = useState("");
+  const [caregiverChangeRequests, setCaregiverChangeRequests] =
+  useState([]);
 
-  const [editMedication, setEditMedication] = useState(null);
+const [loadingCaregiverChanges, setLoadingCaregiverChanges] =
+  useState(false);
+
+const [caregiverChangesError, setCaregiverChangesError] =
+  useState("");
+
+
+const [replacementInvitations, setReplacementInvitations] =
+  useState([]);
+
+const [loadingInvitations, setLoadingInvitations] =
+  useState(false);
+
+const [invitationError, setInvitationError] = useState("");
+const [invitationNotice, setInvitationNotice] = useState("");
+
+const [invitationToRespond, setInvitationToRespond] =
+  useState(null);
+
+const [invitationDecision, setInvitationDecision] =
+  useState("Accepted");
+
+const [invitationRemarks, setInvitationRemarks] =
+  useState("");
+
+const [invitationSaving, setInvitationSaving] =
+  useState(false);
+
+const [invitationResponseError, setInvitationResponseError] =
+  useState("");
+
+const [editMedication, setEditMedication] = useState(null);
   const [editMedicationOpen, setEditMedicationOpen] = useState(false);
+const [caregiverMedicationToDelete, setCaregiverMedicationToDelete] =
+  useState(null);
 
+const [caregiverDeleteError, setCaregiverDeleteError] =
+  useState("");
+
+const [caregiverDeleting, setCaregiverDeleting] =
+  useState(false);
   const [addMedicationOpen, setAddMedicationOpen] = useState(false);
+
+  const [prescriptionFile, setPrescriptionFile] =
+  useState(null);
+
+const [ocrLoading, setOcrLoading] =
+  useState(false);
+
+const [ocrText, setOcrText] =
+  useState("");
+
+const [ocrError, setOcrError] =
+  useState("");
+
+const [ocrMedications, setOcrMedications] =
+  useState([]);
+
+const [prescriptionReviewed, setPrescriptionReviewed] =
+  useState(false);
+
+const [ocrApplied, setOcrApplied] =
+  useState(false);
+
+  const ocrRequestRef = useRef(0);
+
+  const [chatPatient, setChatPatient] = useState(null);
+  const { getUnreadCount } = useUnreadMessages(
+  user?.email,
+  "caregiverNotificationSound"
+);
 
   const [newMedication, setNewMedication] = useState({
     medicationName: "",
@@ -279,6 +378,10 @@ const CaregiverHome = () => {
     endDate: "",
     instructions: "",
   });
+
+  useEffect(() => {
+  setPrescriptionReviewed(false);
+}, [newMedication, prescriptionFile]);
 
   const [
     caregiverMessage,
@@ -383,6 +486,139 @@ setSelectedPatient((currentPatient) => {
       }
     };
 
+
+const loadReplacementInvitations = async () => {
+  if (!user?.email) return;
+
+  try {
+    setLoadingInvitations(true);
+    setInvitationError("");
+
+    const response = await axios.get(
+      `http://localhost:3002/caregiver/replacement-invitations/${encodeURIComponent(user.email)}`
+    );
+
+    setReplacementInvitations(
+      response.data?.invitations || []
+    );
+  } catch (error) {
+    console.error("Load replacement invitations:", error);
+
+    setInvitationError(
+      t(
+        "Unable to load replacement invitations.",
+        "تعذر تحميل دعوات استبدال مقدم الرعاية."
+      )
+    );
+  } finally {
+    setLoadingInvitations(false);
+  }
+};
+
+const openInvitationResponse = (invitation, decision) => {
+  setInvitationToRespond(invitation);
+  setInvitationDecision(decision);
+  setInvitationRemarks("");
+  setInvitationResponseError("");
+};
+
+const closeInvitationResponse = () => {
+  if (invitationSaving) return;
+
+  setInvitationToRespond(null);
+  setInvitationRemarks("");
+  setInvitationResponseError("");
+};
+
+const submitInvitationResponse = async () => {
+  if (!invitationToRespond || invitationSaving) return;
+
+  if (
+    invitationDecision === "Rejected" &&
+    !invitationRemarks.trim()
+  ) {
+    setInvitationResponseError(
+      t(
+        "Please provide a reason for rejection.",
+        "يرجى توضيح سبب رفض الدعوة."
+      )
+    );
+    return;
+  }
+
+  try {
+    setInvitationSaving(true);
+    setInvitationResponseError("");
+
+    await axios.put(
+      `http://localhost:3002/caregiver/replacement-invitations/${invitationToRespond._id}/respond`,
+      {
+        caregiverEmail: user.email,
+        decision: invitationDecision,
+        remarks: invitationRemarks.trim(),
+      }
+    );
+
+    setInvitationToRespond(null);
+    setInvitationRemarks("");
+
+    setInvitationNotice(
+      invitationDecision === "Accepted"
+        ? t(
+            "Invitation accepted. Waiting for the patient's confirmation.",
+            "تم قبول الدعوة. بانتظار موافقة المريض."
+          )
+        : t(
+            "Invitation declined. Your reason has been recorded.",
+            "تم رفض الدعوة وتسجيل سبب الرفض."
+          )
+    );
+
+    await Promise.all([
+      loadReplacementInvitations(),
+      loadCaregiverChangeRequests(),
+    ]);
+  } catch (error) {
+    setInvitationResponseError(
+      error.response?.data?.message ||
+        t(
+          "Unable to respond to this invitation.",
+          "تعذر الرد على هذه الدعوة."
+        )
+    );
+  } finally {
+    setInvitationSaving(false);
+  }
+};
+
+
+const loadCaregiverChangeRequests = async () => {
+  if (!user?.email) return;
+
+  try {
+    setLoadingCaregiverChanges(true);
+    setCaregiverChangesError("");
+
+    const response = await axios.get(
+      `http://localhost:3002/caregiver/caregiver-change-requests/${encodeURIComponent(user.email)}`
+    );
+
+    setCaregiverChangeRequests(response.data?.requests || []);
+  } catch (error) {
+    console.error("Caregiver change requests error:", error);
+
+    setCaregiverChangesError(
+      t(
+        "Unable to load caregiver change requests.",
+        "تعذر تحميل طلبات تغيير مقدم الرعاية."
+      )
+    );
+  } finally {
+    setLoadingCaregiverChanges(false);
+  }
+};
+
+
   const fetchDashboardData =
     async () => {
       if (!user?.email) {
@@ -427,6 +663,9 @@ setSelectedPatient((currentPatient) => {
             ?.doses ||
           []
         );
+
+        setWeeklyDoses(response.data?.weeklyDoses || []);
+setWeekDates(response.data?.weekDates || []);
       } catch (error) {
         console.error(
           "Fetch caregiver dashboard data error:",
@@ -455,6 +694,28 @@ setSelectedPatient((currentPatient) => {
 
     return () => clearInterval(interval);
   }, [user?.email]);
+
+
+
+useEffect(() => {
+  if (!user?.email) {
+    setCaregiverChangeRequests([]);
+    setReplacementInvitations([]);
+    return;
+  }
+
+  loadCaregiverChangeRequests();
+  loadReplacementInvitations();
+
+  const interval = setInterval(() => {
+    loadCaregiverChangeRequests();
+    loadReplacementInvitations();
+  }, 30000);
+
+  return () => clearInterval(interval);
+}, [user?.email]);
+
+
 
   useEffect(() => {
     const patientEmail =
@@ -641,16 +902,72 @@ setSelectedPatient((currentPatient) => {
 
       await fetchDashboardData();
 
-      alert(t("Patient disconnected successfully.", "تم إلغاء ربط المريض بنجاح."));
+      showAlert(t("Patient disconnected successfully.", "تم إلغاء ربط المريض بنجاح."));
     } catch (error) {
       console.error("Disconnect patient error:", error);
 
-      alert(
+      showAlert(
         error.response?.data?.message ||
         t("Unable to disconnect patient.", "تعذّر إلغاء ربط المريض.")
       );
     }
   };
+
+
+const handleSubmitReplacementRequest = async () => {
+  if (!replacementPatient || replacementSubmitting) return;
+
+  if (!replacementReason.trim()) {
+    setReplacementMessage(
+      t(
+        "Please explain why you need a replacement.",
+        "يرجى توضيح سبب طلب استبدال مقدم الرعاية."
+      )
+    );
+    return;
+  }
+
+  try {
+    setReplacementSubmitting(true);
+    setReplacementMessage("");
+
+    await axios.post(
+      "http://localhost:3002/caregiver-replacement/request",
+      {
+        patientEmail: replacementPatient.patientEmail,
+        currentCaregiverEmail: user.email,
+        requestedBy: "caregiver",
+        reason: replacementReason.trim(),
+      }
+    );
+
+    setReplacementPatient(null);
+    setReplacementReason("");
+    loadCaregiverChangeRequests();
+
+    setPatientsMessage(
+      t(
+        "Replacement request submitted. Your current patient connection remains active until the replacement process is completed.",
+        "تم إرسال طلب الاستبدال. سيبقى ارتباطك بالمريض قائمًا حتى اكتمال إجراءات الاستبدال."
+      )
+    );
+  } catch (error) {
+    setReplacementMessage(
+      error.response?.status === 409
+        ? t(
+            "A replacement request is already in progress for this patient.",
+            "يوجد بالفعل طلب استبدال قيد المعالجة لهذا المريض."
+          )
+        : t(
+            "Unable to submit the request. Please try again.",
+            "تعذر إرسال الطلب. يرجى المحاولة مرة أخرى."
+          )
+    );
+  } finally {
+    setReplacementSubmitting(false);
+  }
+};
+
 
   const handleOpenReports = (
     patient
@@ -743,6 +1060,23 @@ setSelectedPatient((currentPatient) => {
     ? selectedPatientDoses
     : dashboardDoses;
 
+    const todayOverviewDate = new Date()
+  .toISOString()
+  .slice(0, 10);
+
+const activeOverviewDate = weekDates.includes(selectedOverviewDate)
+  ? selectedOverviewDate
+  : todayOverviewDate;
+
+const visibleOverviewDoses = weeklyDoses.filter(
+  (dose) =>
+    dose.scheduledDate === activeOverviewDate &&
+    (
+      !dashboardPatientEmail ||
+      dose.userEmail === dashboardPatientEmail
+    )
+);
+
   const visibleMissedDoseAlerts = visibleDashboardDoses.filter(
     (dose) => dose.status === "Missed"
   );
@@ -752,42 +1086,73 @@ setSelectedPatient((currentPatient) => {
   );
 
 
-  const handleCaregiverDeleteMedication = async (medicationId) => {
-    if (!selectedPatient?.medicationManagementPermission) {
-      alert(t("Patient has not allowed medication management.", "المريض لم يسمح بإدارة أدويته."));
-      return;
-    }
+ 
+const handleCaregiverDeleteMedication = async () => {
+  const medication = caregiverMedicationToDelete;
 
-    const confirmed = window.confirm(
-      "Are you sure you want to delete this medication?"
+  if (!medication || caregiverDeleting) return;
+
+  if (!selectedPatient?.medicationManagementPermission) {
+    setCaregiverDeleteError(
+      t(
+        "The patient has not allowed medication management.",
+        "المريض لم يسمح بإدارة أدويته."
+      )
+    );
+    return;
+  }
+
+  if (medication.isActive !== false) {
+    setCaregiverDeleteError(
+      t(
+        "This medication is active. Please deactivate it in Edit Medication first.",
+        "هذا الدواء نشط. يرجى إلغاء تنشيطه من صفحة تعديل الدواء أولًا."
+      )
+    );
+    return;
+  }
+
+  try {
+    setCaregiverDeleting(true);
+    setCaregiverDeleteError("");
+
+    await axios.delete(
+      `http://localhost:3002/caregiver/patient-medications/${encodeURIComponent(
+        user.email
+      )}/${encodeURIComponent(
+        selectedPatient.patientEmail
+      )}/${medication._id}`
     );
 
-    if (!confirmed) return;
+    setPatientMedications((current) =>
+      current.filter((item) => item._id !== medication._id)
+    );
 
-    try {
+    setCaregiverMedicationToDelete(null);
 
-      await axios.delete(
-        `http://localhost:3002/caregiver/patient-medications/${encodeURIComponent(
-          user.email
-        )}/${encodeURIComponent(
-          selectedPatient.patientEmail
-        )}/${medicationId}`
-      );
+    setMedicationMessage(
+      t(
+        "Medication deleted successfully. Previous dose history is preserved.",
+        "تم حذف الدواء بنجاح مع الاحتفاظ بسجل الجرعات السابقة."
+      )
+    );
+  } catch (error) {
+    setCaregiverDeleteError(
+      error.response?.status === 409
+        ? t(
+            "Cannot delete an active medication. Please deactivate it first.",
+            "لا يمكن حذف دواء نشط. يرجى إلغاء تنشيطه أولًا."
+          )
+        : t(
+            "Unable to delete medication.",
+            "تعذر حذف الدواء."
+          )
+    );
+  } finally {
+    setCaregiverDeleting(false);
+  }
+};
 
-      setPatientMedications((currentMedications) =>
-        currentMedications.filter(
-          (medication) => medication._id !== medicationId
-        )
-      );
-
-      alert(t("Medication deleted successfully.", "تم حذف الدواء بنجاح."));
-    } catch (error) {
-      alert(
-        error.response?.data?.message ||
-        t("Unable to delete medication.", "تعذّر حذف الدواء.")
-      );
-    }
-  };
 
 
   const handleCaregiverUpdateMedication = async () => {
@@ -831,19 +1196,196 @@ setSelectedPatient((currentPatient) => {
       setEditMedicationOpen(false);
       setEditMedication(null);
 
-      alert(t("Medication updated successfully.", "تم تحديث الدواء بنجاح."));
+      showAlert(t("Medication updated successfully.", "تم تحديث الدواء بنجاح."));
     } catch (error) {
-      alert(
+      showAlert(
         error.response?.data?.message ||
         t("Unable to update medication.", "تعذّر تحديث الدواء.")
       );
     }
   };
 
+  const applyOcrMedication = (medication) => {
+  if (
+    !medication ||
+    !selectedPatient?.patientEmail ||
+    selectedPatient.medicationManagementPermission !== true
+  ) {
+    return;
+  }
+
+  const supportedFrequencies = [
+    "Once daily",
+    "Twice daily",
+    "Three times daily",
+    "Every 6 hours",
+    "Every 8 hours",
+    "Every 12 hours",
+    "Weekly",
+    "As needed",
+  ];
+
+  const frequency = supportedFrequencies.includes(
+    medication.frequency
+  )
+    ? medication.frequency
+    : "";
+
+  const medicationForm =
+    caregiverDosageUnits[medication.medicationForm]
+      ? medication.medicationForm
+      : "";
+
+  const dosageUnit = (
+    caregiverDosageUnits[medicationForm] || []
+  ).find(
+    (unit) =>
+      unit.toLowerCase() ===
+      String(medication.dosageUnit || "").toLowerCase()
+  );
+
+  const dosage =
+    Number(medication.dosageAmount) > 0 && dosageUnit
+      ? `${medication.dosageAmount} ${dosageUnit}`
+      : "";
+
+  const requiredCount = caregiverRequiredTimes(frequency);
+
+  const reminderTimes = Array.from(
+    { length: requiredCount },
+    (_, index) => medication.reminderTimes?.[index] || ""
+  );
+
+  setNewMedication({
+    medicationName: medication.medicationName || "",
+    medicationForm,
+    dosage,
+    topicalDosage: "",
+    frequency,
+    weeklyDay: "",
+    timing: "",
+    timingOffsetMinutes: 0,
+    reminderTimes,
+    startDate: medication.startDate || "",
+    endDate: medication.endDate || "",
+    instructions: "",
+  });
+
+  setOcrApplied(true);
+  setPrescriptionReviewed(false);
+};
+
+  const handleReadPrescription = async () => {
+  if (
+    !prescriptionFile ||
+    ocrLoading ||
+    !selectedPatient?.patientEmail ||
+    selectedPatient.medicationManagementPermission !== true
+  ) {
+    return;
+  }
+
+  setOcrError("");
+  setOcrText("");
+  setOcrMedications([]);
+  setPrescriptionReviewed(false);
+
+  if (
+    !["image/jpeg", "image/png"].includes(
+      prescriptionFile.type
+    )
+  ) {
+    setOcrError(
+      t(
+        "Please select a JPG or PNG prescription image.",
+        "يرجى اختيار صورة وصفة طبية بصيغة JPG أو PNG."
+      )
+    );
+    return;
+  }
+
+  const requestId = ++ocrRequestRef.current;
+
+  setOcrLoading(true);
+
+  let worker = null;
+
+  try {
+    worker = await createWorker("eng");
+
+    const result = await worker.recognize(
+      prescriptionFile
+    );
+
+    if (requestId !== ocrRequestRef.current) return;
+
+    const extractedText =
+      result.data.text?.trim() || "";
+
+    if (!extractedText) {
+      setOcrError(
+        t(
+          "No readable text was found. Try a clearer image.",
+          "لم يتم العثور على نص واضح. جرّب صورة أوضح."
+        )
+      );
+      return;
+    }
+
+    setOcrText(extractedText);
+
+    const parsedMedications = parsePrescription(
+      extractedText,
+      caregiverOcrMedicationOptions
+    );
+
+    setOcrMedications(parsedMedications);
+
+  } catch (error) {
+    if (requestId !== ocrRequestRef.current) return;
+
+    setOcrError(
+      t(
+        "Unable to read the prescription.",
+        "تعذرت قراءة الوصفة الطبية."
+      )
+    );
+
+    console.error("Caregiver OCR error:", error);
+
+  } finally {
+    try {
+      if (worker) await worker.terminate();
+    } finally {
+      if (requestId === ocrRequestRef.current) {
+        setOcrLoading(false);
+      }
+    }
+  }
+};
+
+useEffect(() => {
+  setPrescriptionFile(null);
+  setOcrText("");
+  setOcrMedications([]);
+  setOcrError("");
+  setOcrLoading(false);
+  setPrescriptionReviewed(false);
+  setOcrApplied(false);
+
+  return () => {
+    ocrRequestRef.current += 1;
+  };
+}, [
+  addMedicationOpen,
+  selectedPatient?.patientEmail,
+  user?.email,
+]);
+
 
   const handleCaregiverAddMedication = async () => {
     const fail = (english, arabic) => {
-      alert(t(english, arabic));
+      showAlert(t(english, arabic));
     };
 
     if (!user?.email || !selectedPatient?.patientEmail) {
@@ -1114,7 +1656,7 @@ if (
 
       await fetchDashboardData();
 
-      alert(
+      showAlert(
         t(
           "Medication added successfully.",
           "تمت إضافة الدواء بنجاح."
@@ -1123,7 +1665,7 @@ if (
     } catch (error) {
       console.error("Caregiver Add Medication Error:", error);
 
-      alert(
+      showAlert(
         error.response?.data?.message ||
         t(
           "Unable to add medication.",
@@ -1154,6 +1696,30 @@ return (
       backgroundAttachment: "fixed",
     }}
   >
+
+    {appAlert &&
+  createPortal(
+    <div
+      dir={isArabic ? "rtl" : "ltr"}
+      style={{
+        position: "fixed",
+        top: "20px",
+        left: "50%",
+        transform: "translateX(-50%)",
+        width: "min(92vw, 480px)",
+        zIndex: 2000,
+      }}
+    >
+      <Alert
+        color={appAlert.color}
+        toggle={() => setAppAlert(null)}
+        className="shadow rounded-3"
+      >
+        {appAlert.message}
+      </Alert>
+    </div>,
+    document.body
+  )}
       <style>{`
         .mm-caregiver-home { min-height:100vh; background:#f4f7fc; color:#20304a; }
         .mm-caregiver-home .dashboard-card { background:#fff; color:inherit; border:1px solid #e2e8f0; border-radius:14px; }
@@ -1275,6 +1841,64 @@ return (
   color: #233e64 !important;
 }
 
+.mm-caregiver-home .summary-card .card-body {
+  padding: 20px;
+}
+
+.mm-caregiver-home .summary-card h5,
+.mm-caregiver-home .summary-card p {
+  word-break: normal;
+  overflow-wrap: normal;
+  white-space: normal;
+}
+
+.mm-caregiver-home .summary-card h5 {
+  font-size: clamp(16px, 1.3vw, 20px);
+  line-height: 1.4;
+}
+
+.mm-caregiver-home .cg-patient-actions {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.mm-caregiver-home .cg-patient-actions .btn {
+  width: 100%;
+  min-width: 0;
+  height: auto !important;
+  min-height: 44px;
+  margin: 0 !important;
+  padding: 10px 8px;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.4;
+  white-space: normal;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+}
+
+.mm-caregiver-home .cg-patient-actions .btn:last-child {
+  grid-column: 1 / -1;
+}
+
+@media (max-width: 575px) {
+  .mm-caregiver-home .cg-patient-actions {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 575px) {
+  .mm-caregiver-home .cg-patient-actions {
+    grid-template-columns: 1fr;
+  }
+}
+
+
 
       `}</style>
       <CaregiverHeader />
@@ -1367,11 +1991,8 @@ return (
       )}
 
       <Row className="px-4">
-        <Col
-          md="3"
-          className="mb-3"
-        >
-          <Card className="dashboard-card h-100">
+        <Col xs="12" sm="6" xl="3" className="mb-3">
+          <Card className="dashboard-card summary-card h-100">
             <CardBody>
               <h5>
                 {dashboardPatientEmail ? t("Today's Doses", "جرعات اليوم") : t("Linked Patients", "مرضاك ")}
@@ -1394,11 +2015,8 @@ return (
           </Card>
         </Col>
 
-        <Col
-          md="3"
-          className="mb-3"
-        >
-          <Card className="dashboard-card h-100">
+       <Col xs="12" sm="6" xl="3" className="mb-3">
+          <Card className="dashboard-card summary-card h-100">
             <CardBody>
               <h5>
                 {t("Upcoming Medications", "الأدوية القادمة")}
@@ -1419,10 +2037,7 @@ return (
           </Card>
         </Col>
 
-        <Col
-          md="3"
-          className="mb-3"
-        >
+        <Col xs="12" sm="6" xl="3" className="mb-3">
           <Card className="dashboard-card missed-card h-100">
             <CardBody>
               <h5>
@@ -1451,10 +2066,7 @@ return (
           </Card>
         </Col>
 
-        <Col
-          md="3"
-          className="mb-3"
-        >
+       <Col xs="12" sm="6" xl="3" className="mb-3">
           <Card className="dashboard-card adherence-card h-100">
             <CardBody>
               <h5>
@@ -1558,8 +2170,8 @@ return (
               {patients.map(
                 (patient) => (
                   <Col
-                    md="6"
-                    lg="4"
+                   xs="12"
+lg="6"
                     className="mb-4"
                     key={
                       patient._id ||
@@ -1612,7 +2224,7 @@ return (
                           />
 
                           <div>
-                            <h5 className="mb-1">
+                            <h5 className="mb-1 fw-bold text-capitalize">
                               {patient.patientName ||
                                 "Patient"}
                             </h5>
@@ -1685,35 +2297,20 @@ return (
                               "1px solid #e9ecef",
                           }}
                         >
-                          <span
-                            onClick={() =>
-                              handleOpenPatient(
-                                patient
-                              )
-                            }
-                            style={{
-                              color:
-                                "#0d6efd",
 
-                              cursor:
-                                "pointer",
-
-                              textDecoration:
-                                "underline",
-
-                              fontSize:
-                                "14px",
-
-                              fontWeight:
-                                "500",
-                            }}
-                          >
-                            {t("View Profile", "عرض الملف الشخصي")}
-                          </span>
+                             
 
 
                           <div className="cg-patient-actions">
 
+<Button
+  type="button"
+  color="outline-primary"
+  className="cg-patient-action-btn"
+  onClick={() => handleOpenPatient(patient)}
+>
+  {t("View Profile", "عرض الملف الشخصي")}
+</Button>
                             <Button
                               type="button"
                               color="primary"
@@ -1724,13 +2321,37 @@ return (
                             </Button>
 
                             <Button
-                              type="button"
-                              color="danger"
-                              className="cg-patient-action-btn"
-                              onClick={() => handleDisconnectPatient(patient)}
-                            >
-                              {t("Disconnect Patient", "إلغاء الارتباط بالمريض")}
-                            </Button>
+  type="button"
+  color="outline-primary"
+  className="cg-patient-action-btn"
+  onClick={() => setChatPatient(patient)}
+  style={{ position: "relative" }}
+>
+  💬 {t("Messages", "الرسائل")}
+
+  {getUnreadCount(patient.patientEmail) > 0 && (
+    <span className="position-absolute top-0 start-100 translate-middle badge rounded-pill bg-danger">
+      {getUnreadCount(patient.patientEmail)}
+    </span>
+  )}
+</Button>
+
+
+<Button
+  type="button"
+  color="outline-secondary"
+  className="cg-patient-action-btn"
+  onClick={() => {
+    setReplacementPatient(patient);
+    setReplacementReason("");
+    setReplacementMessage("");
+    setPatientsMessage("");
+  }}
+>
+  {t("Request Replacement", "طلب استبدال مقدم الرعاية")}
+</Button>
+
+                            
                           </div>
 
                         </div>
@@ -1744,12 +2365,349 @@ return (
         </Row>
       )}
 
+
+<Row
+  className="px-4 mb-4"
+  style={{
+    display:
+      caregiverChangeRequests.length > 0 ||
+      caregiverChangesError
+        ? undefined
+        : "none",
+  }}
+>
+  <Col>
+    <Card className="dashboard-card">
+      <CardBody>
+        <div className="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+          <div>
+            <h4 className="fw-bold mb-1">
+              {t(
+                "Caregiver Change Requests",
+                "طلبات تغيير مقدم الرعاية"
+              )}
+            </h4>
+
+            <p className="text-muted mb-0">
+              {t(
+                "Track patient requests and administrator responses.",
+                "تابع طلبات المرضى وردود المسؤول."
+              )}
+            </p>
+          </div>
+
+          <Button
+            color="primary"
+            outline
+            size="sm"
+            disabled={loadingCaregiverChanges}
+            onClick={loadCaregiverChangeRequests}
+          >
+            {t("Refresh", "تحديث")}
+          </Button>
+        </div>
+
+        {loadingCaregiverChanges && (
+          <div className="py-3">
+            {t("Loading requests...", "جارٍ تحميل الطلبات...")}
+          </div>
+        )}
+
+        {caregiverChangesError && (
+          <Alert color="danger">
+            {caregiverChangesError}
+          </Alert>
+        )}
+
+        {!loadingCaregiverChanges &&
+          !caregiverChangesError &&
+          caregiverChangeRequests.length === 0 && (
+            <p className="text-muted mb-0">
+              {t(
+                "No caregiver change requests yet.",
+                "لا توجد طلبات تغيير مقدم رعاية حتى الآن."
+              )}
+            </p>
+          )}
+
+        {!loadingCaregiverChanges &&
+          caregiverChangeRequests.map((request) => (
+            <div
+              key={request._id}
+              className="rounded p-3 mb-3"
+              style={{
+                border: "1px solid #BBD5F3",
+                background:
+                  theme === "dark"
+                    ? "#263852"
+                    : "#F0F6FF",
+                color:
+                  theme === "dark"
+                    ? "#F1F5F9"
+                    : "#203A60",
+              }}
+            >
+              <div className="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+                <strong>
+                  {request.requestType === "Disconnection"
+                    ? t(
+                        "Disconnection Request",
+                        "طلب إنهاء الارتباط"
+                      )
+                    : t(
+                        "Caregiver Replacement",
+                        "طلب استبدال مقدم الرعاية"
+                      )}
+                </strong>
+
+                <span
+                  className={`badge ${
+                    request.status === "Completed"
+                      ? "bg-success"
+                      : request.status === "Rejected"
+                      ? "bg-danger"
+                      : "bg-warning text-dark"
+                  }`}
+                >
+                  {({
+                    Pending: t("Pending", "قيد الانتظار"),
+                    "Under Review": t("Under Review", "قيد المراجعة"),
+                    "Awaiting Replacement": t(
+                      "Awaiting Replacement",
+                      "بانتظار بديل"
+                    ),
+                    "Awaiting Caregiver Response": t(
+                      "Awaiting Caregiver Response",
+                      "بانتظار رد مقدم الرعاية"
+                    ),
+                    "Awaiting Patient Confirmation": t(
+                      "Awaiting Patient Confirmation",
+                      "بانتظار موافقة المريض"
+                    ),
+                    Approved: t("Approved", "تمت الموافقة"),
+                    Rejected: t("Rejected", "مرفوض"),
+                    Completed: t("Completed", "مكتمل"),
+                  })[request.status] || request.status}
+                </span>
+              </div>
+
+              <p className="mb-2">
+                <strong>{t("Patient:", "المريض:")}</strong>{" "}
+                {getPatientName(request.patientEmail)}
+              </p>
+
+              <p className="mb-2">
+                <strong>{t("Requested By:", "مقدم الطلب:")}</strong>{" "}
+                {request.requestedBy === "patient"
+                  ? t("Patient", "المريض")
+                  : t("Caregiver", "مقدم الرعاية")}
+              </p>
+
+              <p className="mb-2">
+                <strong>{t("Reason:", "السبب:")}</strong>{" "}
+                {request.reason}
+              </p>
+
+              {request.createdAt && (
+                <p className="small mb-2">
+                  {t("Submitted:", "تاريخ الإرسال:")}{" "}
+                  {new Date(request.createdAt).toLocaleDateString(
+                    isArabic ? "ar-OM" : "en-GB"
+                  )}
+                </p>
+              )}
+
+              {request.adminRemarks && (
+                <Alert color="info" className="mt-3 mb-0">
+                  <strong>
+                    {t(
+                      "Administrator's Message:",
+                      "رسالة المسؤول:"
+                    )}
+                  </strong>
+
+                  <div className="mt-1">
+                    {request.adminRemarks}
+                  </div>
+                </Alert>
+              )}
+
+              {request.status === "Awaiting Replacement" && (
+                <p className="small mt-3 mb-0">
+                  {t(
+                    "A replacement caregiver has not been confirmed yet.",
+                    "لم يتم تأكيد مقدم رعاية بديل بعد."
+                  )}
+                </p>
+              )}
+            </div>
+          ))}
+      </CardBody>
+    </Card>
+  </Col>
+</Row>
+
+
+<Row
+  className="px-4 mb-4"
+  style={{
+    display:
+      replacementInvitations.length > 0 ||
+      invitationError ||
+      invitationNotice
+        ? undefined
+        : "none",
+  }}
+>
+  <Col>
+    <Card className="dashboard-card">
+      <CardBody>
+        <div className="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+          <div>
+            <h4 className="fw-bold mb-1">
+              {t(
+                "Replacement Caregiver Invitations",
+                "دعوات استبدال مقدم الرعاية"
+              )}
+            </h4>
+
+            <p className="text-muted mb-0">
+              {t(
+                "Review invitations from the administrator.",
+                "راجع الدعوات المرسلة من المسؤول."
+              )}
+            </p>
+          </div>
+
+          <Button
+            color="primary"
+            outline
+            size="sm"
+            disabled={loadingInvitations}
+            onClick={loadReplacementInvitations}
+          >
+            {t("Refresh", "تحديث")}
+          </Button>
+        </div>
+
+        {invitationNotice && (
+          <Alert color="success">
+            {invitationNotice}
+          </Alert>
+        )}
+
+        {invitationError && (
+          <Alert color="danger">
+            {invitationError}
+          </Alert>
+        )}
+
+        {loadingInvitations && (
+          <p className="text-muted">
+            {t(
+              "Loading invitations...",
+              "جارٍ تحميل الدعوات..."
+            )}
+          </p>
+        )}
+
+        {!loadingInvitations &&
+          !invitationError &&
+          replacementInvitations.length === 0 && (
+            <p className="text-muted mb-0">
+              {t(
+                "No pending replacement invitations.",
+                "لا توجد دعوات استبدال معلقة."
+              )}
+            </p>
+          )}
+
+        {!loadingInvitations &&
+          replacementInvitations.map((invitation) => (
+            <div
+              key={invitation._id}
+              className="rounded p-3 mb-3"
+              style={{
+                background:
+                  theme === "dark"
+                    ? "#263852"
+                    : "#F0F6FF",
+                color:
+                  theme === "dark"
+                    ? "#F1F5F9"
+                    : "#203A60",
+                border: "1px solid #BBD5F3",
+              }}
+            >
+              <div className="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+                <strong>
+                  {t(
+                    "New Caregiver Invitation",
+                    "دعوة جديدة لتقديم الرعاية"
+                  )}
+                </strong>
+
+                <span className="badge bg-warning text-dark">
+                  {t(
+                    "Awaiting Your Response",
+                    "بانتظار ردك"
+                  )}
+                </span>
+              </div>
+
+              <p>
+                <strong>
+                  {t("Patient:", "المريض:")}
+                </strong>{" "}
+                {getPatientName(invitation.patientEmail)}
+              </p>
+
+              <p className="mb-3">
+                {t(
+                  "The administrator has proposed you as a replacement caregiver. Please confirm whether you are available and willing to provide care.",
+                  "رشحك المسؤول لتكون مقدم الرعاية البديل. يرجى تأكيد توفرك واستعدادك لتقديم الرعاية."
+                )}
+              </p>
+
+              <div className="d-flex flex-wrap gap-2">
+                <Button
+                  color="success"
+                  onClick={() =>
+                    openInvitationResponse(
+                      invitation,
+                      "Accepted"
+                    )
+                  }
+                >
+                  {t("Accept", "قبول")}
+                </Button>
+
+                <Button
+                  color="danger"
+                  outline
+                  onClick={() =>
+                    openInvitationResponse(
+                      invitation,
+                      "Rejected"
+                    )
+                  }
+                >
+                  {t("Reject", "رفض")}
+                </Button>
+              </div>
+            </div>
+          ))}
+      </CardBody>
+    </Card>
+  </Col>
+</Row>
+
       <Row className="px-4 pb-4">
         <Col
           md="8"
           className="mb-4 mb-md-0"
         >
-          <Card className="dashboard-card h-100">
+          <Card className="dashboard-card summary-card h-100">
             <CardBody>
 
 
@@ -1786,6 +2744,103 @@ return (
               </div>
 
 
+<div
+  className="mb-3"
+  style={{
+    display: "grid",
+    gridTemplateColumns: "repeat(7, minmax(0, 1fr))",
+    gap: "6px",
+  }}
+>
+  {weekDates.map((date) => {
+    const isSelected = activeOverviewDate === date;
+    const isToday = todayOverviewDate === date;
+    const calendarDate = new Date(`${date}T12:00:00Z`);
+
+    return (
+      <button
+        key={date}
+        type="button"
+        aria-pressed={isSelected}
+        onClick={() => setSelectedOverviewDate(date)}
+        style={{
+          display: "flex",
+          flexDirection: "column",
+          alignItems: "center",
+          justifyContent: "center",
+          gap: "4px",
+          padding: "12px 2px",
+          minHeight: "85px",
+          borderRadius: "12px",
+          border: isSelected
+            ? "1px solid #2459a6"
+            : theme === "dark"
+              ? "1px solid #43516a"
+              : "1px solid #e0e8f5",
+          backgroundColor: isSelected
+            ? "#2459a6"
+            : theme === "dark"
+              ? "#26354a"
+              : "#f0f5fc",
+          color: isSelected
+            ? "#ffffff"
+            : theme === "dark"
+              ? "#e0edff"
+              : "#234675",
+          cursor: "pointer",
+          transition: "all 0.2s ease",
+        }}
+      >
+        <span
+          style={{
+            fontSize: "12px",
+            fontWeight: "500",
+          }}
+        >
+          {calendarDate.toLocaleDateString(
+            isArabic ? "ar-OM" : "en-GB",
+            {
+              weekday: "short",
+              timeZone: "UTC",
+            }
+          )}
+        </span>
+
+        <strong style={{ fontSize: "22px" }}>
+          {calendarDate.getUTCDate()}
+        </strong>
+
+        <span
+          style={{
+            width: "5px",
+            height: "5px",
+            borderRadius: "50%",
+            backgroundColor: isToday
+              ? isSelected
+                ? "#ffffff"
+                : "#3b82f6"
+              : "transparent",
+          }}
+        />
+      </button>
+    );
+  })}
+</div>
+
+<p className="text-muted mb-3">
+  {new Date(
+    `${activeOverviewDate}T12:00:00Z`
+  ).toLocaleDateString(
+    isArabic ? "ar-OM" : "en-GB",
+    {
+      weekday: "long",
+      day: "numeric",
+      month: "long",
+      year: "numeric",
+      timeZone: "UTC",
+    }
+  )}
+</p>
 
 
               {isLoadingDashboardData && (
@@ -1797,7 +2852,7 @@ return (
               )}
 
               {!isLoadingDashboardData &&
-                visibleDashboardDoses.length === 0 && (
+                visibleOverviewDoses.length === 0 && (
                   <div
                     className="cg-empty-state text-center py-5"
                     style={{
@@ -1820,8 +2875,8 @@ return (
 
                     <h5 className="mb-2">
                       {t(
-                        "No medication activity available today",
-                        "لا يوجد نشاط للأدوية اليوم"
+                       "No medication activity available for this day",
+"لا يوجد نشاط للأدوية في هذا اليوم"
                       )}
                     </h5>
 
@@ -1836,7 +2891,7 @@ return (
                 )}
 
               {!isLoadingDashboardData &&
-                visibleDashboardDoses.length > 0 && (
+                visibleOverviewDoses.length > 0 && (
                   <div
                     style={{
                       overflowX:
@@ -1869,7 +2924,7 @@ return (
                       </thead>
 
                       <tbody>
-                        {visibleDashboardDoses.map(
+                        {visibleOverviewDoses.map(
                           (
                             dose
                           ) => (
@@ -1907,7 +2962,13 @@ return (
                                   className={getStatusBadgeClass(dose.status)}
                                 >
                                   {
-                                    (isArabic ? ({ Taken: "تم تناولها", Missed: "فائتة", Skipped: "تم تخطيها", Upcoming: "قادمة" }[dose.status] || dose.status) : dose.status)
+                                    (isArabic ? ({
+  Taken: "تم تناولها",
+  Missed: "فائتة",
+  Skipped: "تم تخطيها",
+  Upcoming: "قادمة",
+  Scheduled: "مجدولة"
+}[dose.status] || dose.status) : dose.status)
                                   }
                                 </span>
                               </td>
@@ -1923,7 +2984,7 @@ return (
         </Col>
 
         <Col md="4">
-          <Card className="dashboard-card h-100">
+          <Card className="dashboard-card summary-card h-100">
             <CardBody>
               <h4 className="mb-3">
                 {t("Caregiver Alerts", 'تنبيهات مقدم الرعاية')}
@@ -2482,9 +3543,12 @@ return (
       }
       title={t("Delete Medication", "حذف الدواء")}
       aria-label={t("Delete Medication", "حذف الدواء")}
-      onClick={() =>
-        handleCaregiverDeleteMedication(medication._id)
-      }
+      
+onClick={() => {
+  setCaregiverMedicationToDelete(medication);
+  setCaregiverDeleteError("");
+}}
+
     >
       <FiTrash2 size={19} color="#ef4444" />
     </button>
@@ -2556,6 +3620,37 @@ return (
                   })
                 }
               />
+
+<label className="mb-1 mt-3">
+  {t("Medication Status", "حالة الدواء")}
+</label>
+
+<select
+  className="form-select mb-3"
+  value={editMedication.isActive === false ? "inactive" : "active"}
+  onChange={(e) =>
+    setEditMedication({
+      ...editMedication,
+      isActive: e.target.value === "active",
+    })
+  }
+>
+  <option value="active">
+    {t("Active", "نشط")}
+  </option>
+
+  <option value="inactive">
+    {t("Inactive", "غير نشط")}
+  </option>
+</select>
+
+<small className="text-muted">
+  {t(
+    "Deactivate a medication to stop future reminders before deleting it.",
+    "ألغِ تنشيط الدواء لإيقاف التذكيرات المستقبلية قبل حذفه."
+  )}
+</small>
+
             </>
           )}
         </ModalBody>
@@ -2717,6 +3812,11 @@ return (
               }));
             }}
           >
+
+            <option value="">
+  {t("Select frequency", "حدد معدل تناول الدواء")}
+</option>
+
             <option value="Once daily">
               {t("Once daily", "مرة يوميًا")}
             </option>
@@ -2798,6 +3898,9 @@ return (
     }))
   }
 >
+  <option value="">
+  {t("Select medication timing", "حدد توقيت تناول الدواء")}
+</option>
   {[
     ["At a Specific Time", "وقت محدد"],
     ["Before Meal", "قبل الوجبة"],
@@ -2937,12 +4040,165 @@ return (
               })
             }
           />
+
+          <div
+  className="rounded p-3 mb-4"
+  style={{
+    background: "rgba(59, 130, 246, 0.07)",
+    border: "1px dashed rgba(59, 130, 246, 0.4)",
+  }}
+>
+  <h6 className="fw-bold mb-2">
+    {t("Scan Prescription", "مسح الوصفة الطبية")}
+  </h6>
+
+  <p className="text-muted small mb-3">
+    {t(
+      "Upload a prescription image to automatically extract medication details.",
+      "ارفع صورة الوصفة الطبية لاستخراج بيانات الدواء تلقائيًا."
+    )}
+  </p>
+
+  <Input
+    type="file"
+    accept="image/jpeg,image/png"
+    disabled={ocrLoading}
+    onChange={(e) => {
+      ocrRequestRef.current += 1;
+      setPrescriptionFile(e.target.files?.[0] || null);
+      setOcrText("");
+      setOcrMedications([]);
+      setOcrError("");
+      setPrescriptionReviewed(false);
+    }}
+  />
+
+  {prescriptionFile && (
+    <Button
+      color="primary"
+      outline
+      className="w-100 mt-3"
+      disabled={ocrLoading}
+      onClick={handleReadPrescription}
+    >
+      {ocrLoading
+        ? t(
+            "Reading Prescription...",
+            "جارٍ قراءة الوصفة الطبية..."
+          )
+        : t(
+            "Read Prescription with OCR",
+            "قراءة الوصفة باستخدام OCR"
+          )}
+    </Button>
+  )}
+
+  {ocrError && (
+    <Alert color="warning" className="mt-3 mb-0">
+      {ocrError}
+    </Alert>
+  )}
+
+  {ocrMedications.length > 0 && (
+    <div className="mt-3">
+      <h6>
+        {t("Detected Medications", "الأدوية المستخرجة")}
+      </h6>
+
+      {ocrMedications.map((medication, index) => (
+        <div
+          key={medication.id || index}
+          className="border rounded p-3 mb-2"
+        >
+          <strong>
+            {medication.medicationName ||
+              t("Unidentified medication", "دواء غير محدد")}
+          </strong>
+
+          <div className="mt-2">
+            {t("Strength:", "التركيز:")}{" "}
+            {medication.strength || "—"}
+          </div>
+
+          <div>
+            {t("Dosage:", "الجرعة:")}{" "}
+            {medication.dosageAmount}{" "}
+            {medication.dosageUnit}
+          </div>
+
+          <div>
+            {t("Frequency:", "التكرار:")}{" "}
+            {medication.frequency || "—"}
+          </div>
+
+          <div>
+            {t("Duration:", "مدة العلاج:")}{" "}
+            {medication.duration || "—"}
+          </div>
+
+          <Button
+            color="primary"
+            size="sm"
+            className="mt-3"
+            disabled={ocrLoading}
+            onClick={() => applyOcrMedication(medication)}
+          >
+            {t("Use Medication Details", "استخدام بيانات الدواء")}
+          </Button>
+        </div>
+      ))}
+    </div>
+  )}
+
+  {ocrText && (
+    <details className="mt-3">
+      <summary style={{ cursor: "pointer" }}>
+        {t("View extracted text", "عرض النص المستخرج")}
+      </summary>
+
+      <div
+        className="border rounded p-2 mt-2"
+        style={{
+          whiteSpace: "pre-wrap",
+          overflowWrap: "anywhere",
+          maxHeight: "200px",
+          overflowY: "auto",
+        }}
+      >
+        {ocrText}
+      </div>
+    </details>
+  )}
+
+  {ocrApplied && (
+  <Alert color="warning" className="mt-3 mb-0">
+    <div className="small mb-2">
+      {t(
+        "Please review the extracted medication details against the original prescription before saving.",
+        "يرجى مراجعة بيانات الدواء المستخرجة ومقارنتها بالوصفة الطبية الأصلية قبل الحفظ."
+      )}
+    </div>
+
+    <label className="d-flex align-items-center gap-2">
+      <input
+        type="checkbox"
+        checked={prescriptionReviewed}
+        onChange={(e) =>
+          setPrescriptionReviewed(e.target.checked)
+        }
+      />
+      {t("I have reviewed the details.", "لقد راجعت البيانات.")}
+    </label>
+  </Alert>
+)}
+</div>
         </ModalBody>
 
         <ModalFooter>
           <Button
             color="primary"
             onClick={handleCaregiverAddMedication}
+            disabled={ocrLoading || (ocrApplied && !prescriptionReviewed)}
           >
             {t("Add Medication", 'إضافة دواء')}
           </Button>
@@ -2956,7 +4212,281 @@ return (
         </ModalFooter>
       </Modal>
 
+
+<Modal
+  isOpen={Boolean(caregiverMedicationToDelete)}
+  toggle={() => {
+    if (!caregiverDeleting) {
+      setCaregiverMedicationToDelete(null);
+    }
+  }}
+  centered
+  className={`mm-caregiver-modal ${
+    theme === "dark" ? "mm-ch-dark" : ""
+  }`}
+>
+  <ModalHeader
+    toggle={() => {
+      if (!caregiverDeleting) {
+        setCaregiverMedicationToDelete(null);
+      }
+    }}
+  >
+    {caregiverMedicationToDelete?.isActive === false
+      ? t("Delete Medication", "حذف الدواء")
+      : t("Cannot Delete Medication", "لا يمكن حذف الدواء")}
+  </ModalHeader>
+
+  <ModalBody>
+    <strong>
+      {caregiverMedicationToDelete?.medicationName}
+    </strong>
+
+    <p className="mt-3">
+      {caregiverMedicationToDelete?.isActive === false
+        ? t(
+            "Are you sure you want to delete this medication? Previous dose history will be preserved.",
+            "هل أنت متأكد من حذف هذا الدواء؟ سيتم الاحتفاظ بسجل الجرعات السابقة."
+          )
+        : t(
+            "This medication is active. Deactivate it in Edit Medication before deleting.",
+            "هذا الدواء نشط. ألغِ تنشيطه من صفحة تعديل الدواء قبل حذفه."
+          )}
+    </p>
+
+    {caregiverDeleteError && (
+      <Alert color="danger">{caregiverDeleteError}</Alert>
+    )}
+  </ModalBody>
+
+  <ModalFooter>
+    <Button
+      color="secondary"
+      disabled={caregiverDeleting}
+      onClick={() => setCaregiverMedicationToDelete(null)}
+    >
+      {t("Cancel", "إلغاء")}
+    </Button>
+
+    {caregiverMedicationToDelete?.isActive === false && (
+      <Button
+        color="danger"
+        disabled={caregiverDeleting}
+        onClick={handleCaregiverDeleteMedication}
+      >
+        {caregiverDeleting
+          ? t("Deleting...", "جارٍ الحذف...")
+          : t("Delete", "حذف")}
+      </Button>
+    )}
+  </ModalFooter>
+</Modal>
+
+
+<Modal
+  isOpen={Boolean(replacementPatient)}
+  toggle={() => {
+    if (!replacementSubmitting) setReplacementPatient(null);
+  }}
+  centered
+  className={`mm-caregiver-modal ${
+    theme === "dark" ? "mm-ch-dark" : ""
+  }`}
+  dir={isArabic ? "rtl" : "ltr"}
+>
+  <ModalHeader
+    toggle={() => {
+      if (!replacementSubmitting) setReplacementPatient(null);
+    }}
+  >
+    {t("Request Caregiver Replacement", "طلب استبدال مقدم الرعاية")}
+  </ModalHeader>
+
+  <ModalBody>
+    <div className="mb-3">
+      <strong>{t("Patient", "المريض")}: </strong>
+      {replacementPatient?.patientName ||
+        replacementPatient?.patientEmail}
+    </div>
+
+    <Alert color="info">
+      {t(
+        "This request will be reviewed by the administrator. Submitting it will not disconnect you from the patient.",
+        "سيراجع المسؤول هذا الطلب. ولن يؤدي إرساله إلى إلغاء ارتباطك بالمريض."
+      )}
+    </Alert>
+
+    <label className="form-label fw-semibold">
+      {t("Reason for replacement", "سبب طلب الاستبدال")}
+      {" *"}
+    </label>
+
+    <textarea
+      className="form-control"
+      rows={4}
+      maxLength={1000}
+      value={replacementReason}
+      onChange={(event) =>
+        setReplacementReason(event.target.value)
+      }
+      placeholder={t(
+        "Explain why you can no longer provide care, or why a replacement is needed...",
+        "اشرح سبب عدم قدرتك على الاستمرار في تقديم الرعاية أو سبب الحاجة إلى بديل..."
+      )}
+    />
+
+    <small className="text-muted">
+      {replacementReason.length}/1000
+    </small>
+
+    {replacementMessage && (
+      <Alert color="danger" className="mt-3 mb-0">
+        {replacementMessage}
+      </Alert>
+    )}
+  </ModalBody>
+
+  <ModalFooter>
+    <Button
+      color="secondary"
+      disabled={replacementSubmitting}
+      onClick={() => setReplacementPatient(null)}
+    >
+      {t("Cancel", "إلغاء")}
+    </Button>
+
+    <Button
+      color="primary"
+      disabled={
+        replacementSubmitting || !replacementReason.trim()
+      }
+      onClick={handleSubmitReplacementRequest}
+    >
+      {replacementSubmitting
+        ? t("Submitting...", "جارٍ الإرسال...")
+        : t("Submit Request", "إرسال الطلب")}
+    </Button>
+  </ModalFooter>
+</Modal>
+
+
+<Modal
+  isOpen={Boolean(invitationToRespond)}
+  toggle={closeInvitationResponse}
+  centered
+  className={`mm-caregiver-modal ${
+    theme === "dark" ? "mm-ch-dark" : ""
+  }`}
+  dir={isArabic ? "rtl" : "ltr"}
+>
+  <ModalHeader toggle={closeInvitationResponse}>
+    {invitationDecision === "Accepted"
+      ? t(
+          "Accept Caregiver Invitation",
+          "قبول دعوة تقديم الرعاية"
+        )
+      : t(
+          "Reject Caregiver Invitation",
+          "رفض دعوة تقديم الرعاية"
+        )}
+  </ModalHeader>
+
+  <ModalBody>
+    <p>
+      <strong>{t("Patient:", "المريض:")}</strong>{" "}
+      {invitationToRespond
+        ? getPatientName(invitationToRespond.patientEmail)
+        : ""}
+    </p>
+
+    {invitationDecision === "Accepted" ? (
+      <Alert color="info">
+        {t(
+          "Accepting means you are willing to become this patient's caregiver. The connection will only change after the patient confirms.",
+          "تعني الموافقة أنك مستعد لتصبح مقدم رعاية لهذا المريض. لن يتغير الارتباط إلا بعد موافقة المريض."
+        )}
+      </Alert>
+    ) : (
+      <>
+        <p>
+          {t(
+            "Please explain why you cannot accept this invitation.",
+            "يرجى توضيح سبب عدم قدرتك على قبول هذه الدعوة."
+          )}
+        </p>
+
+        <label className="form-label fw-semibold">
+          {t("Reason for Rejection", "سبب الرفض")} *
+        </label>
+
+        <textarea
+          className="form-control"
+          rows={4}
+          maxLength={1000}
+          value={invitationRemarks}
+          onChange={(event) =>
+            setInvitationRemarks(event.target.value)
+          }
+        />
+
+        <small className="text-muted">
+          {invitationRemarks.length}/1000
+        </small>
+      </>
+    )}
+
+    {invitationResponseError && (
+      <Alert color="danger" className="mt-3">
+        {invitationResponseError}
+      </Alert>
+    )}
+  </ModalBody>
+
+  <ModalFooter>
+    <Button
+      color="secondary"
+      outline
+      disabled={invitationSaving}
+      onClick={closeInvitationResponse}
+    >
+      {t("Cancel", "إلغاء")}
+    </Button>
+
+    <Button
+      color={
+        invitationDecision === "Accepted"
+          ? "success"
+          : "danger"
+      }
+      disabled={
+        invitationSaving ||
+        (invitationDecision === "Rejected" &&
+          !invitationRemarks.trim())
+      }
+      onClick={submitInvitationResponse}
+    >
+      {invitationSaving
+        ? t("Submitting...", "جارٍ الإرسال...")
+        : invitationDecision === "Accepted"
+        ? t("Confirm Acceptance", "تأكيد القبول")
+        : t("Confirm Rejection", "تأكيد الرفض")}
+    </Button>
+  </ModalFooter>
+</Modal>
+
+
       <Footer />
+
+      <CaregiverChat
+  isOpen={Boolean(chatPatient)}
+  toggle={() => setChatPatient(null)}
+  userEmail={user?.email}
+  otherEmail={chatPatient?.patientEmail}
+  otherName={chatPatient?.patientName}
+  isArabic={isArabic}
+  theme={theme}
+/>
+
     </Container>
   );
 };
