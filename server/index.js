@@ -7,13 +7,20 @@ import bcrypt from "bcrypt";
 import UserModel from "./models/Users.js";
 import MedicationModel from "./models/Medications.js";
 import CaregiverLinkModel from "./models/CaregiverLinks.js";
+import CaregiverReplacementRequestModel from "./models/CaregiverReplacementRequest.js";
 import DoseRecordModel from "./models/DoseRecordModel.js";
+import FeedbackModel from "./models/FeedbackModel.js";
+import MessageModel from "./models/MessageModel.js";
+import { updatePatientAchievements } from "./utils/updatePatientAchievements.js";
 import nodemailer from "nodemailer";
 import crypto from "crypto";
 import multer from "multer";
 import path from "path";
 import fs from "fs";
-
+import { predictChatbotIntent } from "./ml/chatbotPredictor.js";
+import { classifyPrescriptionText } from "./ml/prescriptionPredictor.js";
+import { getCachedSmartNotifications } from "./utils/smartNotificationCache.js";
+import { getSmartBehaviorNotifications } from "./utils/smartBehaviorNotifications.js";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
@@ -179,9 +186,9 @@ app.use("/uploads", express.static("uploads"));
 const transporter = nodemailer.createTransport({
   service: "gmail",
   auth: {
-    user: "MediMindproject@gmail.com",
-    pass: "puvenkivfsahgwdc",
-  },
+    user: process.env.EMAIL_USER,
+    pass: process.env.EMAIL_PASS
+}
 });
 /*const multer = require("multer");
 const path = require("path");
@@ -959,21 +966,50 @@ app.delete(
         });
       }
 
-      const medication = await MedicationModel.findOneAndDelete({
-        _id: medicationId,
-        userEmail: decodedPatientEmail,
-      });
 
-      if (!medication) {
-        return res.status(404).send({
-          success: false,
-          message: "Medication not found.",
-        });
-      }
+const medication = await MedicationModel.findOne({
+  _id: medicationId,
+  userEmail: decodedPatientEmail,
+});
 
-      await DoseRecordModel.deleteMany({
-        medicationId: medicationId,
-      });
+if (!medication) {
+  return res.status(404).json({
+    success: false,
+    message: "Medication not found.",
+  });
+}
+
+// Active medications cannot be deleted.
+if (medication.isActive !== false) {
+  return res.status(409).json({
+    success: false,
+    message:
+      "Cannot delete an active medication. Please deactivate it first.",
+  });
+}
+
+// Delete only if it is still inactive.
+const deletedMedication =
+  await MedicationModel.findOneAndDelete({
+    _id: medicationId,
+    userEmail: decodedPatientEmail,
+    isActive: false,
+  });
+
+if (!deletedMedication) {
+  return res.status(409).json({
+    success: false,
+    message: "Medication status changed. Please refresh.",
+  });
+}
+
+
+
+await DoseRecordModel.deleteMany({
+  medicationId: medicationId,
+  status: "Upcoming",
+});
+
 
       return res.send({
         success: true,
@@ -1620,38 +1656,10 @@ app.post(
 );
 
 
+async function generateTodayDosesForPatient(patient, today) {
+  const userEmail = patient.email;
 
-app.post(
-  "/patient/generate-today-doses",
-  async (req, res) => {
-    try {
-      const { userEmail } = req.body;
-
-      if (!userEmail) {
-        return res.status(400).send({
-          success: false,
-          message: "Patient email is required.",
-        });
-      }
-
-      const today = new Date()
-        .toISOString()
-        .split("T")[0];
-
-      // Get the patient's saved daily routine
-      const patient = await UserModel.findOne({
-        email: userEmail,
-        role: "patient",
-      });
-
-      if (!patient) {
-        return res.status(404).send({
-          success: false,
-          message: "Patient account not found.",
-        });
-      }
-
-      const dailyRoutine =
+const dailyRoutine =
         patient.dailyRoutine || {};
 
       // Convert HH:MM into minutes
@@ -1868,6 +1876,46 @@ app.post(
           }
         }
       }
+
+  return createdCount;
+}
+
+
+app.post(
+  "/patient/generate-today-doses",
+  async (req, res) => {
+    try {
+      const { userEmail } = req.body;
+
+      if (!userEmail) {
+        return res.status(400).send({
+          success: false,
+          message: "Patient email is required.",
+        });
+      }
+
+const today = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "Asia/Muscat",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+}).format(new Date());
+
+      // Get the patient's saved daily routine
+      const patient = await UserModel.findOne({
+        email: userEmail,
+        role: "patient",
+      });
+
+      if (!patient) {
+        return res.status(404).send({
+          success: false,
+          message: "Patient account not found.",
+        });
+      }
+
+      const createdCount =
+  await generateTodayDosesForPatient(patient, today);
 
       res.send({
         success: true,
@@ -3156,6 +3204,105 @@ app.get(
 );
 
 
+ // Patient Medication History
+app.get("/patient/medication-history/:userEmail", async (req, res) => {
+  try {
+    const userEmail = decodeURIComponent(req.params.userEmail)
+      .trim()
+      .toLowerCase();
+
+    const { from, to, status, search } = req.query;
+
+    if (!userEmail) {
+      return res.status(400).json({
+        success: false,
+        message: "Patient email is required.",
+      });
+    }
+
+    const dateFormat = /^\d{4}-\d{2}-\d{2}$/;
+
+    if (
+      (from && !dateFormat.test(from)) ||
+      (to && !dateFormat.test(to)) ||
+      (from && to && from > to)
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid date range.",
+      });
+    }
+
+    const todayParts = new Intl.DateTimeFormat("en-GB", {
+      timeZone: "Asia/Muscat",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).formatToParts(new Date());
+
+    const part = (type) =>
+      todayParts.find((item) => item.type === type)?.value;
+
+    const today = `${part("year")}-${part("month")}-${part("day")}`;
+
+    const filter = {
+      userEmail,
+      status: { $in: ["Taken", "Missed", "Skipped"] },
+      scheduledDate: {
+        $lte: to && to < today ? to : today,
+      },
+    };
+
+    if (from) {
+      filter.scheduledDate.$gte = from;
+    }
+
+    if (
+      status &&
+      ["Taken", "Missed", "Skipped"].includes(status)
+    ) {
+      filter.status = status;
+    }
+
+    if (search?.trim()) {
+      const escapedSearch = search.trim().replace(
+        /[.*+?^${}()|[\]\\]/g,
+        "\\$&"
+      );
+
+      filter.medicationName = {
+        $regex: escapedSearch,
+        $options: "i",
+      };
+    }
+
+    const history = await DoseRecordModel.find(filter)
+      .select(
+        "medicationId medicationName dosage scheduledDate scheduledTime status"
+      )
+      .sort({
+        scheduledDate: -1,
+        scheduledTime: -1,
+      })
+      .lean();
+
+    return res.json({
+      success: true,
+      history,
+      total: history.length,
+    });
+  } catch (error) {
+    console.error("Medication history error:", error);
+
+    return res.status(500).json({
+      success: false,
+      history: [],
+      message: "Unable to load medication history.",
+    });
+  }
+});
+
+
 app.get(
   "/patient/today-doses/:userEmail",
   async (req, res) => {
@@ -3257,6 +3404,22 @@ app.put(
         });
       }
 
+
+let achievementProgress = null;
+
+try {
+  achievementProgress = await updatePatientAchievements(
+    userEmail
+  );
+} catch (achievementError) {
+  console.error(
+    "Achievement update error:",
+    achievementError
+  );
+  // The medication status was already saved.
+  // An achievement error must not undo that update.
+}
+
       return res.send({
         success: true,
         message:
@@ -3264,6 +3427,7 @@ app.put(
             ? "Dose marked as taken."
             : "Dose marked as skipped.",
         dose: updatedDose,
+achievementProgress,
       });
     } catch (error) {
       console.error(
@@ -3280,6 +3444,51 @@ app.put(
     }
   }
 );
+
+
+/* ======================================
+   PATIENT ACHIEVEMENTS
+====================================== */
+
+app.get("/patient/achievements/:email", async (req, res) => {
+  try {
+    const patientEmail = decodeURIComponent(
+      req.params.email
+    ).trim().toLowerCase();
+
+    if (!patientEmail) {
+      return res.status(400).json({
+        success: false,
+        message: "Patient email is required.",
+      });
+    }
+
+    const result = await updatePatientAchievements(
+      patientEmail
+    );
+
+    return res.status(200).json({
+      success: true,
+      achievements: result.achievements,
+      earnedBadges: result.earnedBadges,
+      totalBadges: result.totalBadges,
+      metrics: result.metrics,
+    });
+
+  } catch (error) {
+    console.error(
+      "Load achievements error:",
+      error
+    );
+
+    return res.status(
+      error.message === "Patient not found." ? 404 : 500
+    ).json({
+      success: false,
+      message: "Unable to load achievements.",
+    });
+  }
+});
 
 
 app.put("/patient/dose/:doseId/snooze", async (req, res) => {
@@ -3375,6 +3584,48 @@ app.put("/patient/dose/:doseId/snooze", async (req, res) => {
 });
 
 
+const markOverdueDosesAsMissed = async (userEmail) => {
+  const cutoff = new Date(
+    Date.now() - 15 * 60 * 1000
+  );
+
+  const cutoffDate = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Muscat",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(cutoff);
+
+  const cutoffTime = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Muscat",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).format(cutoff);
+
+  const filter = {
+    status: "Upcoming",
+    ...(userEmail ? { userEmail } : {}),
+    $or: [
+      {
+        scheduledDate: { $lt: cutoffDate },
+      },
+      {
+        scheduledDate: cutoffDate,
+        scheduledTime: { $lte: cutoffTime },
+      },
+    ],
+  };
+
+  return await DoseRecordModel.updateMany(filter, {
+    $set: {
+      status: "Missed",
+      snoozedUntil: null,
+    },
+  });
+};
+
+
 app.get(
   "/patient/dose-notifications/:userEmail",
   async (req, res) => {
@@ -3407,39 +3658,7 @@ app.get(
       const currentMinutes =
         timeToMinutes(time);
 
-      const upcomingDoses =
-        await DoseRecordModel.find({
-          userEmail,
-          scheduledDate: { $lte: date },
-          status: "Upcoming",
-        });
-
-      for (const dose of upcomingDoses) {
-        const scheduledMinutes =
-          timeToMinutes(
-            dose.scheduledTime
-          );
-
-        const minutesLate =
-          dose.scheduledDate < date
-            ? 15
-            : currentMinutes - scheduledMinutes;
-
-
-        const now = new Date();
-
-        const snoozeIsActive =
-          dose.snoozedUntil &&
-          new Date(dose.snoozedUntil).getTime() > now.getTime();
-
-        if (minutesLate >= 15 && !snoozeIsActive) {
-          dose.status = "Missed";
-          dose.snoozedUntil = null;
-
-          await dose.save();
-        }
-
-      }
+await markOverdueDosesAsMissed(userEmail);
 
       const todaysDoses =
         await DoseRecordModel.find({
@@ -3478,10 +3697,148 @@ app.get(
         return minutesLate >= 0 && minutesLate < 15;
         });
 
-      return res.send({
-        success: true,
-        notifications,
+     
+const smartSuggestions = [];
+
+try {
+  const upcomingDoses = await DoseRecordModel.find({
+    userEmail,
+    scheduledDate: date,
+    status: "Upcoming",
+  }).lean();
+
+  const candidates = upcomingDoses.filter((dose) => {
+    const minutesUntil =
+      timeToMinutes(dose.scheduledTime) - currentMinutes;
+
+    return minutesUntil > 0 && minutesUntil <= 15;
+  });
+
+  if (candidates.length > 0) {
+    const startDate = new Date(`${date}T00:00:00Z`);
+
+    startDate.setUTCDate(startDate.getUTCDate() - 13);
+
+    const recentMissed = await DoseRecordModel.find({
+      userEmail,
+      status: "Missed",
+      scheduledDate: {
+        $gte: startDate.toISOString().slice(0, 10),
+        $lte: date,
+      },
+    })
+      .select("medicationId scheduledDate scheduledTime")
+      .lean();
+
+    const pastMissed = recentMissed.filter(
+      (record) =>
+        record.scheduledDate < date ||
+        (
+          record.scheduledDate === date &&
+          timeToMinutes(record.scheduledTime) < currentMinutes
+        )
+    );
+
+    const ruleTriggered = pastMissed.length >= 5;
+
+    for (const dose of candidates) {
+      const minutesUntil =
+        timeToMinutes(dose.scheduledTime) - currentMinutes;
+
+      let mlHighRisk = false;
+
+      try {
+        const aiResult = await getPatientSmartPrediction(
+          userEmail,
+          {
+            scheduledDate: dose.scheduledDate,
+            scheduledTime: dose.scheduledTime,
+          }
+        );
+
+        mlHighRisk =
+          aiResult.ready &&
+          aiResult.prediction?.riskLevel === "high";
+
+      } catch (aiError) {
+        console.error("Smart ML prediction error:", aiError);
+      }
+
+
+      const repeatedMisses = pastMissed.filter(
+        (record) =>
+          record.medicationId &&
+          dose.medicationId &&
+          String(record.medicationId) ===
+            String(dose.medicationId) &&
+          record.scheduledTime === dose.scheduledTime
+      ).length;
+
+      const behaviorBased = repeatedMisses >= 3;
+      if (!ruleTriggered && !mlHighRisk && !behaviorBased) {
+  continue;
+}
+
+      smartSuggestions.push({
+        id: `advance:${dose._id}`,
+        doseId: dose._id,
+        medicationId: dose.medicationId,
+        medicationName: dose.medicationName,
+        scheduledTime: dose.scheduledTime,
+        minutesUntil,
+
+        type: behaviorBased
+          ? "behavior-based"
+          : "advance-reminder",
+
+        source: mlHighRisk && ruleTriggered
+          ? "hybrid"
+          : mlHighRisk
+            ? "machine-learning"
+            : "rule-based",
+
+        experimental: mlHighRisk,
+
+        title: "Let's stay on track today!",
+        titleAr: "لنحافظ على انتظامك اليوم!",
+
+        message: behaviorBased
+          ? `You've missed several doses scheduled at this time recently. Your next scheduled dose is in ${minutesUntil} minutes.`
+          : `Your next scheduled dose is in ${minutesUntil} minutes. Consider getting ready.`,
+
+        messageAr: behaviorBased
+          ? `فاتتك عدة جرعات في هذا الموعد مؤخرًا. يحين موعد جرعتك القادمة بعد ${minutesUntil} دقيقة.`
+          : `يحين موعد جرعتك القادمة بعد ${minutesUntil} دقيقة. حاول الاستعداد لها.`,
       });
+    }
+  }
+} catch (smartError) {
+  console.error("Smart notification engine error:", smartError);
+}
+
+// Cached Smart Notifications
+try {
+  const cachedSuggestions =
+    await getCachedSmartNotifications(
+      userEmail,
+      date
+    );
+
+  smartSuggestions.push(...cachedSuggestions);
+
+} catch (smartAnalysisError) {
+  console.error(
+    "Smart notification analysis error:",
+    smartAnalysisError
+  );
+}
+
+return res.send({
+  success: true,
+  notifications,
+  smartSuggestions,
+});
+
     } catch (error) {
       console.error(
         "Dose notification error:",
@@ -3958,17 +4315,167 @@ app.get(
           )
           : 0;
 
-      return res.send({
-        success: true,
+          // Weekly medication overview
+const weekdays = [
+  "Sunday",
+  "Monday",
+  "Tuesday",
+  "Wednesday",
+  "Thursday",
+  "Friday",
+  "Saturday",
+];
 
-        summary: {
-          upcomingCount,
-          missedCount,
-          adherenceRate,
-        },
+const weekStart = new Date(`${today}T00:00:00Z`);
 
-        doses,
+weekStart.setUTCDate(
+  weekStart.getUTCDate() - weekStart.getUTCDay()
+);
+
+const weekDates = Array.from({ length: 7 }, (_, index) => {
+  const date = new Date(weekStart);
+  date.setUTCDate(date.getUTCDate() + index);
+
+  return date.toISOString().split("T")[0];
+});
+
+// Retrieve existing records for this week up to today
+const weeklyDoses = await DoseRecordModel.find({
+  userEmail: { $in: patientEmails },
+  scheduledDate: {
+    $gte: weekDates[0],
+    $lte: today,
+  },
+}).lean();
+
+// Retrieve active medications
+const medications = await MedicationModel.find({
+  userEmail: { $in: patientEmails },
+  isActive: true,
+}).lean();
+
+const linkedPatients = await UserModel.find({
+  email: { $in: patientEmails },
+  role: "patient",
+}).select("email dailyRoutine").lean();
+
+const routines = new Map(
+  linkedPatients.map((patient) => [
+    patient.email,
+    patient.dailyRoutine || {},
+  ])
+);
+
+// Calculate today's and future scheduled doses
+for (const date of weekDates) {
+  if (date < today) continue;
+
+  const weekday = weekdays[
+    new Date(`${date}T12:00:00Z`).getUTCDay()
+  ];
+
+  for (const medication of medications) {
+    if (medication.frequency === "As needed") continue;
+    if (!medication.startDate) continue;
+
+    const startDate = new Date(medication.startDate)
+      .toISOString().slice(0, 10);
+
+    const endDate = medication.endDate
+      ? new Date(medication.endDate)
+          .toISOString().slice(0, 10)
+      : null;
+
+    if (date < startDate) continue;
+    if (endDate && date > endDate) continue;
+
+    // Weekly frequency
+    if (medication.frequency === "Weekly") {
+      const selectedDays = Array.isArray(medication.weeklyDay)
+        ? medication.weeklyDay
+        : [medication.weeklyDay];
+
+      if (!selectedDays.includes(weekday)) continue;
+    }
+
+    // Custom day/week frequency
+    const customFrequency =
+      /^Every ([1-9]\d*) (days?|weeks?)$/.exec(
+        medication.frequency
+      );
+
+    if (customFrequency) {
+      const interval = Number(customFrequency[1]) *
+        (customFrequency[2].startsWith("week") ? 7 : 1);
+
+      const difference =
+        (Date.parse(date) - Date.parse(startDate)) / 86400000;
+
+      if (difference % interval !== 0) continue;
+    }
+
+    let scheduledTimes = [
+      ...(medication.reminderTimes || []),
+    ];
+
+    const routine = routines.get(medication.userEmail) || {};
+
+    if (
+      medication.timing === "At Wake Time" &&
+      routine.wakeTime &&
+      scheduledTimes.length === 1
+    ) {
+      scheduledTimes[0] = routine.wakeTime;
+    }
+
+    scheduledTimes = [
+      ...new Set(scheduledTimes.filter(Boolean)),
+    ];
+
+    for (const scheduledTime of scheduledTimes) {
+      const exists = weeklyDoses.some(
+        (dose) =>
+          String(dose.medicationId) === String(medication._id) &&
+          dose.userEmail === medication.userEmail &&
+          dose.scheduledDate === date &&
+          dose.scheduledTime === scheduledTime
+      );
+
+      if (exists) continue;
+
+      weeklyDoses.push({
+        _id: `${medication._id}-${date}-${scheduledTime}`,
+        medicationId: medication._id,
+        userEmail: medication.userEmail,
+        medicationName: medication.medicationName,
+        dosage: medication.dosage,
+        scheduledDate: date,
+        scheduledTime,
+        status: "Scheduled",
       });
+    }
+  }
+}
+
+weeklyDoses.sort((a, b) =>
+  a.scheduledDate.localeCompare(b.scheduledDate) ||
+  a.scheduledTime.localeCompare(b.scheduledTime)
+);
+
+     return res.send({
+  success: true,
+
+  summary: {
+    upcomingCount,
+    missedCount,
+    adherenceRate,
+  },
+
+  doses,
+  weeklyDoses,
+  weekDates,
+});
+
     } catch (error) {
       console.error(
         "Caregiver dashboard data error:",
@@ -4446,68 +4953,1526 @@ app.delete(
 );
 
 
-app.delete("/caregiver-links/disconnect", async (req, res) => {
-  try {
-    const { caregiverEmail, patientEmail } = req.body;
 
-    if (
-      typeof caregiverEmail !== "string" ||
-      typeof patientEmail !== "string" ||
-      !caregiverEmail.trim() ||
-      !patientEmail.trim()
-    ) {
+// PATIENT–CAREGIVER MESSAGING
+const normalizeMessageEmail = (value) =>
+  typeof value === "string"
+    ? value.trim().toLowerCase()
+    : "";
+
+// Check active patient-caregiver connection
+const hasActiveMessageConnection = async (firstEmail, secondEmail) => {
+  if (!firstEmail || !secondEmail || firstEmail === secondEmail) {
+    return false;
+  }
+
+  const link = await CaregiverLinkModel.exists({
+    status: "Accepted",
+    $or: [
+      {
+        patientEmail: firstEmail,
+        caregiverEmail: secondEmail,
+      },
+      {
+        patientEmail: secondEmail,
+        caregiverEmail: firstEmail,
+      },
+    ],
+  });
+
+  return Boolean(link);
+};
+
+// Send a message
+app.post("/messages/send", async (req, res) => {
+  try {
+    const senderEmail = normalizeMessageEmail(req.body.senderEmail);
+    const receiverEmail = normalizeMessageEmail(req.body.receiverEmail);
+
+    const message =
+      typeof req.body.message === "string"
+        ? req.body.message.trim()
+        : "";
+
+    if (!senderEmail || !receiverEmail || !message || message.length > 1000) {
       return res.status(400).json({
         success: false,
-        message: "Both email addresses are required.",
+        message: "Please enter a valid message.",
       });
     }
 
-    const caregiver = caregiverEmail.trim().toLowerCase();
-    const patient = patientEmail.trim().toLowerCase();
+    const connected = await hasActiveMessageConnection(
+      senderEmail,
+      receiverEmail
+    );
 
-    const caregiverAccount = await UserModel.findOne({
-      email: caregiver,
-      role: "caregiver",
-    }).select("_id");
+    if (!connected) {
+      return res.status(403).json({
+        success: false,
+        message: "You can only message an actively connected user.",
+      });
+    }
 
-    const patientAccount = await UserModel.findOne({
-      email: patient,
-      role: "patient",
-    }).select("_id");
+    const newMessage = await MessageModel.create({
+      senderEmail,
+      receiverEmail,
+      message,
+      isRead: false,
+    });
 
-    if (!caregiverAccount || !patientAccount) {
+    return res.status(201).json({
+      success: true,
+      message: newMessage,
+    });
+
+  } catch (error) {
+    console.error("Send message error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Unable to send message.",
+    });
+  }
+});
+
+// Retrieve conversation
+app.get("/messages/conversation", async (req, res) => {
+  try {
+    const userEmail = normalizeMessageEmail(req.query.userEmail);
+    const otherEmail = normalizeMessageEmail(req.query.otherEmail);
+
+    const connected = await hasActiveMessageConnection(
+      userEmail,
+      otherEmail
+    );
+
+    if (!connected) {
+      return res.status(403).json({
+        success: false,
+        message: "No active connection found.",
+      });
+    }
+
+    const messages = await MessageModel.find({
+      $or: [
+        {
+          senderEmail: userEmail,
+          receiverEmail: otherEmail,
+        },
+        {
+          senderEmail: otherEmail,
+          receiverEmail: userEmail,
+        },
+      ],
+    }).sort({ createdAt: 1, _id: 1 });
+
+    return res.json({
+      success: true,
+      messages,
+    });
+
+  } catch (error) {
+    console.error("Load messages error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Unable to load conversation.",
+    });
+  }
+});
+
+// Get unread messages
+app.get("/messages/unread/:userEmail", async (req, res) => {
+  try {
+    const userEmail = normalizeMessageEmail(req.params.userEmail);
+
+    const links = await CaregiverLinkModel.find({
+      status: "Accepted",
+      $or: [
+        { patientEmail: userEmail },
+        { caregiverEmail: userEmail },
+      ],
+    });
+
+    const connectedEmails = links.map((link) =>
+      link.patientEmail === userEmail
+        ? link.caregiverEmail
+        : link.patientEmail
+    );
+
+    const unreadMessages = await MessageModel.find({
+      receiverEmail: userEmail,
+      senderEmail: { $in: connectedEmails },
+      isRead: false,
+    }).sort({ createdAt: -1 });
+
+    return res.json({
+      success: true,
+      unreadCount: unreadMessages.length,
+      messages: unreadMessages,
+    });
+
+  } catch (error) {
+    console.error("Unread messages error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Unable to load unread messages.",
+    });
+  }
+});
+
+// Mark conversation messages as read
+app.put("/messages/read", async (req, res) => {
+  try {
+    const userEmail = normalizeMessageEmail(req.body.userEmail);
+    const otherEmail = normalizeMessageEmail(req.body.otherEmail);
+
+    const connected = await hasActiveMessageConnection(
+      userEmail,
+      otherEmail
+    );
+
+    if (!connected) {
+      return res.status(403).json({
+        success: false,
+        message: "No active connection found.",
+      });
+    }
+
+    await MessageModel.updateMany(
+      {
+        senderEmail: otherEmail,
+        receiverEmail: userEmail,
+        isRead: false,
+      },
+      {
+        $set: {
+          isRead: true,
+          readAt: new Date(),
+        },
+      }
+    );
+
+    return res.json({
+      success: true,
+    });
+
+  } catch (error) {
+    console.error("Mark messages as read error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Unable to update messages.",
+    });
+  }
+});
+
+
+ // Submit a caregiver replacement request
+app.post("/caregiver-replacement/request", async (req, res) => {
+  try {
+
+const {
+  patientEmail,
+  currentCaregiverEmail,
+  requestedBy,
+  reason,
+  requestType = "Replacement",
+  patientPreferences = {},
+} = req.body;
+
+
+    const patient = String(patientEmail || "").trim().toLowerCase();
+    const caregiver = String(currentCaregiverEmail || "")
+      .trim()
+      .toLowerCase();
+    const requestReason = String(reason || "").trim();
+
+
+const preferences = {
+  preferredGender:
+    patientPreferences.preferredGender || "No Preference",
+
+  preferredLanguage:
+    String(patientPreferences.preferredLanguage || "").trim(),
+
+  preferredRelationship:
+    patientPreferences.preferredRelationship || "No Preference",
+
+  additionalRequirements:
+    String(patientPreferences.additionalRequirements || "").trim(),
+};
+
+if (
+  !["Female", "Male", "No Preference"].includes(
+    preferences.preferredGender
+  ) ||
+  ![
+    "Family Member",
+    "Professional Caregiver",
+    "No Preference",
+  ].includes(preferences.preferredRelationship) ||
+  preferences.preferredLanguage.length > 100 ||
+  preferences.additionalRequirements.length > 1000
+) {
+  return res.status(400).json({
+    success: false,
+    message: "Invalid caregiver preferences.",
+  });
+}
+
+
+    if (
+      !patient ||
+      !caregiver ||
+      !["patient", "caregiver"].includes(requestedBy) ||
+      !requestReason ||
+      !["Replacement", "Disconnection"].includes(requestType) ||
+      requestReason.length > 1000
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Please provide valid replacement request details.",
+      });
+    }
+
+    // Confirm that both accounts exist.
+    const [patientUser, caregiverUser] = await Promise.all([
+      UserModel.findOne({
+        email: patient,
+        role: "patient",
+      }),
+      UserModel.findOne({
+        email: caregiver,
+        role: "caregiver",
+      }),
+    ]);
+
+    if (!patientUser || !caregiverUser) {
       return res.status(404).json({
         success: false,
         message: "Patient or caregiver account not found.",
       });
     }
 
-    const deletedLink = await CaregiverLinkModel.findOneAndDelete({
-      caregiverEmail: caregiver,
+    // Check the exact accepted caregiver-patient relationship.
+    const existingLink = await CaregiverLinkModel.findOne({
       patientEmail: patient,
+      caregiverEmail: caregiver,
       status: "Accepted",
     });
 
-    if (!deletedLink) {
-      return res.status(404).json({
+    if (!existingLink) {
+      return res.status(403).json({
         success: false,
-        message: "No active connection found.",
+        message: "An active caregiver-patient connection is required.",
       });
     }
 
-    return res.status(200).json({
+    // Avoid multiple open requests for the same connection.
+    const existingRequest =
+      await CaregiverReplacementRequestModel.findOne({
+        patientEmail: patient,
+        currentCaregiverEmail: caregiver,
+        status: {
+          $in: [
+            "Pending",
+            "Under Review",
+            "Awaiting Replacement",
+            "Awaiting Caregiver Response",
+            "Awaiting Patient Confirmation",
+            "Approved",
+          ],
+        },
+      });
+
+    if (existingRequest) {
+      return res.status(409).json({
+        success: false,
+        message: "A replacement request is already in progress.",
+      });
+    }
+
+
+const request = await CaregiverReplacementRequestModel.create({
+  patientEmail: patient,
+  currentCaregiverEmail: caregiver,
+  requestedBy,
+  requestType,
+  reason: requestReason,
+
+  patientPreferences:
+    requestType === "Replacement" &&
+    requestedBy === "patient"
+      ? preferences
+      : undefined,
+
+  status: "Pending",
+});
+
+
+    return res.status(201).json({
       success: true,
-      message: "Connection removed successfully.",
+      message: "Caregiver replacement request submitted successfully.",
+      request,
     });
   } catch (error) {
-    console.error("Disconnect error:", error);
+    console.error("Caregiver replacement request error:", error);
 
     return res.status(500).json({
       success: false,
-      message: "Unable to disconnect accounts.",
+      message: "Unable to submit caregiver replacement request.",
     });
   }
 });
+
+
+ // Get the patient's caregiver change requests
+app.get("/patient/caregiver-change-requests/:email", async (req, res) => {
+  try {
+    const patientEmail = String(req.params.email || "")
+      .trim()
+      .toLowerCase();
+
+    const patient = await UserModel.findOne({
+      email: patientEmail,
+      role: "patient",
+    }).select("_id");
+
+    if (!patient) {
+      return res.status(404).json({
+        success: false,
+        message: "Patient not found.",
+      });
+    }
+
+    const requests =
+      await CaregiverReplacementRequestModel.find({
+        patientEmail,
+      })
+        
+
+.select(
+  "requestType requestedBy reason status adminRemarks " +
+  "patientPreferences currentCaregiverEmail proposedCaregiverEmail " +
+  "proposedCaregiverConsent patientConsent patientRemarks " +
+  "proposedCaregiverRemarks createdAt reviewedAt"
+)
+
+
+        .sort({ createdAt: -1 })
+        .lean();
+
+   
+const requestsWithProfiles = await Promise.all(
+  requests.map(async (request) => {
+    let proposedCaregiverProfile = null;
+
+    if (
+      request.status === "Awaiting Patient Confirmation" &&
+      request.proposedCaregiverEmail
+    ) {
+      const caregiver = await UserModel.findOne({
+        email: request.proposedCaregiverEmail,
+        role: "caregiver",
+      })
+        .select(
+          "name email gender languages degree experience " +
+          "location professionalVerificationStatus"
+        )
+        .lean();
+
+      if (caregiver) {
+        proposedCaregiverProfile = caregiver;
+      }
+    }
+
+    return {
+      ...request,
+      proposedCaregiverProfile,
+    };
+  })
+);
+
+return res.json({
+  success: true,
+  requests: requestsWithProfiles,
+});
+
+  } catch (error) {
+    console.error("Load caregiver change requests error:", error);
+
+    return res.status(500).json({
+      success: false,
+      requests: [],
+      message: "Unable to load caregiver change requests.",
+    });
+  }
+});
+
+
+ // Caregiver — View caregiver change requests
+app.get(
+  "/caregiver/caregiver-change-requests/:email",
+  async (req, res) => {
+    try {
+      const caregiverEmail = String(req.params.email || "")
+        .trim()
+        .toLowerCase();
+
+      if (!caregiverEmail) {
+        return res.status(400).json({
+          success: false,
+          message: "Caregiver email is required.",
+        });
+      }
+
+      const caregiver = await UserModel.findOne({
+        email: caregiverEmail,
+        role: "caregiver",
+      }).select("_id");
+
+      if (!caregiver) {
+        return res.status(404).json({
+          success: false,
+          message: "Caregiver not found.",
+        });
+      }
+
+      const requests =
+        await CaregiverReplacementRequestModel.find({
+          currentCaregiverEmail: caregiverEmail,
+        })
+          .select(
+            "patientEmail currentCaregiverEmail requestedBy " +
+            "requestType reason status adminRemarks " +
+            "createdAt reviewedAt completedAt"
+          )
+          .sort({ createdAt: -1 })
+          .lean();
+
+      return res.json({
+        success: true,
+        requests,
+      });
+    } catch (error) {
+      console.error(
+        "Load caregiver change requests error:",
+        error
+      );
+
+      return res.status(500).json({
+        success: false,
+        requests: [],
+        message: "Unable to load caregiver change requests.",
+      });
+    }
+  }
+);
+
+
+ // Admin — View caregiver replacement requests
+app.post("/admin/caregiver-replacement-requests", async (req, res) => {
+  try {
+    const { adminEmail, adminPassword } = req.body;
+
+    if (!adminEmail || !adminPassword) {
+      return res.status(400).json({
+        success: false,
+        message: "Administrator credentials are required.",
+      });
+    }
+
+    const admin = await UserModel.findOne({
+      email: String(adminEmail).trim().toLowerCase(),
+      role: "admin",
+    });
+
+    if (
+      !admin ||
+      !(await bcrypt.compare(adminPassword, admin.password))
+    ) {
+      return res.status(403).json({
+        success: false,
+        message: "Invalid administrator credentials.",
+      });
+    }
+
+    const requests =
+      await CaregiverReplacementRequestModel.find()
+        .sort({ createdAt: -1 })
+        .lean();
+
+    return res.json({
+      success: true,
+      requests,
+    });
+  } catch (error) {
+    console.error(
+      "Load caregiver replacement requests error:",
+      error
+    );
+
+    return res.status(500).json({
+      success: false,
+      requests: [],
+      message: "Unable to load caregiver replacement requests.",
+    });
+  }
+});
+
+
+ // Admin — Review caregiver replacement request
+app.put(
+  "/admin/caregiver-replacement-requests/:requestId/review",
+  async (req, res) => {
+    try {
+      const { requestId } = req.params;
+
+      const {
+        adminEmail,
+        adminPassword,
+        status,
+        adminRemarks,
+      } = req.body;
+
+      const allowedStatuses = [
+        "Under Review",
+        "Awaiting Replacement",
+        "Rejected",
+      ];
+
+      if (!mongoose.isValidObjectId(requestId)) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid replacement request ID.",
+        });
+      }
+
+      if (!allowedStatuses.includes(status)) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid review status.",
+        });
+      }
+
+      const remarks = String(adminRemarks || "").trim();
+
+      if (
+        remarks.length > 1000 ||
+        (status === "Rejected" && !remarks)
+      ) {
+        return res.status(400).json({
+          success: false,
+          message:
+            "Please provide valid remarks. Rejection requires a reason.",
+        });
+      }
+
+      // Verify administrator credentials.
+      const admin = await UserModel.findOne({
+        email: String(adminEmail || "").trim().toLowerCase(),
+        role: "admin",
+      });
+
+      if (
+        !admin ||
+        !adminPassword ||
+        !(await bcrypt.compare(adminPassword, admin.password))
+      ) {
+        return res.status(403).json({
+          success: false,
+          message: "Invalid administrator credentials.",
+        });
+      }
+
+      const request =
+        await CaregiverReplacementRequestModel.findById(
+          requestId
+        );
+
+      if (!request) {
+        return res.status(404).json({
+          success: false,
+          message: "Replacement request not found.",
+        });
+      }
+
+      if (
+        !["Pending", "Under Review", "Awaiting Replacement"]
+          .includes(request.status)
+      ) {
+        return res.status(409).json({
+          success: false,
+          message:
+            "This request cannot be reviewed in its current status.",
+        });
+      }
+
+      // Verify the exact caregiver-patient relationship.
+      const connection = await CaregiverLinkModel.findOne({
+        patientEmail: request.patientEmail,
+        caregiverEmail: request.currentCaregiverEmail,
+        status: "Accepted",
+      });
+
+      if (!connection) {
+        return res.status(409).json({
+          success: false,
+          message:
+            "The original caregiver-patient connection is no longer active.",
+        });
+      }
+
+      const updatedRequest =
+        await CaregiverReplacementRequestModel.findOneAndUpdate(
+          {
+            _id: requestId,
+            status: request.status,
+          },
+          {
+            $set: {
+              status,
+              adminRemarks: remarks,
+              reviewedAt: new Date(),
+            },
+          },
+          {
+            new: true,
+            runValidators: true,
+          }
+        );
+
+      if (!updatedRequest) {
+        return res.status(409).json({
+          success: false,
+          message:
+            "Request changed. Please refresh and try again.",
+        });
+      }
+
+      return res.json({
+        success: true,
+        message: "Replacement request reviewed successfully.",
+        request: updatedRequest,
+      });
+    } catch (error) {
+      console.error(
+        "Caregiver replacement review error:",
+        error
+      );
+
+      return res.status(500).json({
+        success: false,
+        message: "Unable to review replacement request.",
+      });
+    }
+  }
+);
+
+
+ // Admin proposes a replacement caregiver
+app.put(
+  "/admin/caregiver-replacement-requests/:requestId/propose",
+  async (req, res) => {
+    try {
+      const { requestId } = req.params;
+      const {
+        adminEmail,
+        adminPassword,
+        proposedCaregiverEmail,
+      } = req.body;
+
+      if (!mongoose.isValidObjectId(requestId)) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid request ID.",
+        });
+      }
+
+      const admin = await UserModel.findOne({
+        email: String(adminEmail || "").trim().toLowerCase(),
+        role: "admin",
+      });
+
+      if (
+        !admin ||
+        !adminPassword ||
+        !(await bcrypt.compare(adminPassword, admin.password))
+      ) {
+        return res.status(403).json({
+          success: false,
+          message: "Invalid administrator credentials.",
+        });
+      }
+
+      const request =
+        await CaregiverReplacementRequestModel.findById(
+          requestId
+        );
+
+      if (!request) {
+        return res.status(404).json({
+          success: false,
+          message: "Replacement request not found.",
+        });
+      }
+
+      if (request.requestType === "Disconnection") {
+        return res.status(409).json({
+          success: false,
+          message:
+            "This request is for disconnection without replacement.",
+        });
+      }
+
+      if (
+        !["Pending", "Under Review", "Awaiting Replacement"]
+          .includes(request.status)
+      ) {
+        return res.status(409).json({
+          success: false,
+          message:
+            "This request cannot receive a proposal in its current status.",
+        });
+      }
+
+      // Verify the original caregiver-patient connection.
+      const currentLink = await CaregiverLinkModel.findOne({
+        patientEmail: request.patientEmail,
+        caregiverEmail: request.currentCaregiverEmail,
+        status: "Accepted",
+      });
+
+      if (!currentLink) {
+        return res.status(409).json({
+          success: false,
+          message:
+            "The current caregiver-patient connection was not found.",
+        });
+      }
+
+      const proposedEmail = String(
+        proposedCaregiverEmail || ""
+      ).trim().toLowerCase();
+
+      const proposedCaregiver = await UserModel.findOne({
+        email: proposedEmail,
+        role: "caregiver",
+      });
+
+      if (!proposedCaregiver) {
+        return res.status(404).json({
+          success: false,
+          message: "Proposed caregiver not found.",
+        });
+      }
+
+      if (
+        proposedEmail === request.currentCaregiverEmail
+      ) {
+        return res.status(400).json({
+          success: false,
+          message:
+            "Please select a different caregiver.",
+        });
+      }
+
+      const existingLink = await CaregiverLinkModel.findOne({
+        patientEmail: request.patientEmail,
+        caregiverEmail: proposedEmail,
+        status: "Accepted",
+      });
+
+      if (existingLink) {
+        return res.status(409).json({
+          success: false,
+          message:
+            "This caregiver is already connected to the patient.",
+        });
+      }
+
+      const updated =
+        await CaregiverReplacementRequestModel.findOneAndUpdate(
+          {
+            _id: requestId,
+            status: request.status,
+          },
+          {
+            $set: {
+              proposedCaregiverEmail: proposedEmail,
+              proposedCaregiverConsent: "Pending",
+              patientConsent: "Pending",
+              status: "Awaiting Caregiver Response",
+              reviewedAt: new Date(),
+            },
+          },
+          {
+            new: true,
+            runValidators: true,
+          }
+        );
+
+      if (!updated) {
+        return res.status(409).json({
+          success: false,
+          message: "Request changed. Please refresh.",
+        });
+      }
+
+      return res.json({
+        success: true,
+        message:
+          "Replacement caregiver proposed successfully.",
+        request: updated,
+      });
+    } catch (error) {
+      console.error("Propose caregiver error:", error);
+
+      return res.status(500).json({
+        success: false,
+        message: "Unable to propose a replacement caregiver.",
+      });
+    }
+  }
+);
+
+
+ // Admin — Complete an approved caregiver replacement
+app.put(
+  "/admin/caregiver-replacement-requests/:requestId/complete",
+  async (req, res) => {
+    const { requestId } = req.params;
+    const { adminEmail, adminPassword } = req.body;
+
+    if (!mongoose.isValidObjectId(requestId)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid replacement request ID.",
+      });
+    }
+
+    try {
+      // Verify administrator credentials.
+      const admin = await UserModel.findOne({
+        email: String(adminEmail || "").trim().toLowerCase(),
+        role: "admin",
+      });
+
+      if (
+        !admin ||
+        !adminPassword ||
+        !(await bcrypt.compare(adminPassword, admin.password))
+      ) {
+        return res.status(403).json({
+          success: false,
+          message: "Invalid administrator credentials.",
+        });
+      }
+
+      // All connection changes must succeed together.
+      const session = await mongoose.startSession();
+
+      let completedRequest;
+
+      try {
+        await session.withTransaction(async () => {
+          const request =
+            await CaregiverReplacementRequestModel.findOne({
+              _id: requestId,
+              requestType: "Replacement",
+              status: "Approved",
+              patientConsent: "Accepted",
+              proposedCaregiverConsent: "Accepted",
+            }).session(session);
+
+          if (!request || !request.proposedCaregiverEmail) {
+            throw new Error(
+              "Replacement is not fully approved."
+            );
+          }
+
+          const patient = await UserModel.findOne({
+            email: request.patientEmail,
+            role: "patient",
+          }).session(session);
+
+          const newCaregiver = await UserModel.findOne({
+            email: request.proposedCaregiverEmail,
+            role: "caregiver",
+          }).session(session);
+
+          if (!patient || !newCaregiver) {
+            throw new Error(
+              "Patient or proposed caregiver no longer exists."
+            );
+          }
+
+          // Check the exact original relationship.
+          const oldLink = await CaregiverLinkModel.findOne({
+            patientEmail: request.patientEmail,
+            caregiverEmail: request.currentCaregiverEmail,
+            status: "Accepted",
+          }).session(session);
+
+          if (!oldLink) {
+            throw new Error(
+              "The original caregiver connection is no longer active."
+            );
+          }
+
+          if (
+            request.currentCaregiverEmail ===
+            request.proposedCaregiverEmail
+          ) {
+            throw new Error(
+              "The replacement must be a different caregiver."
+            );
+          }
+
+         // Check the new caregiver's available capacity.
+const activePatientCount =
+  await CaregiverLinkModel.countDocuments({
+    caregiverEmail: request.proposedCaregiverEmail,
+    status: "Accepted",
+  }).session(session);
+
+if (activePatientCount >= MAX_PATIENTS_PER_CAREGIVER) {
+  throw new Error(
+    "The proposed caregiver has reached the patient limit."
+  );
+}
+
+// Remove any previous inactive request to the new caregiver.
+await CaregiverLinkModel.deleteMany(
+  {
+    patientEmail: request.patientEmail,
+    caregiverEmail: request.proposedCaregiverEmail,
+    status: { $ne: "Accepted" },
+  },
+  { session }
+);
+
+// Transfer the existing active connection.
+oldLink.caregiverEmail = request.proposedCaregiverEmail;
+oldLink.status = "Accepted";
+oldLink.relationship = "Caregiver";
+oldLink.requestedBy = "patient";
+oldLink.patientLinkCode = patient.patientLinkCode;
+oldLink.medicationManagementPermission = false;
+oldLink.requestedAt = new Date();
+
+await oldLink.save({ session });
+
+          const completed =
+            await CaregiverReplacementRequestModel.updateOne(
+              {
+                _id: requestId,
+                status: "Approved",
+                patientConsent: "Accepted",
+                proposedCaregiverConsent: "Accepted",
+              },
+              {
+                $set: {
+                  status: "Completed",
+                  completedAt: new Date(),
+                },
+              },
+              { session }
+            );
+
+          if (completed.modifiedCount !== 1) {
+            throw new Error(
+              "Unable to finalize the replacement request."
+            );
+          }
+
+          completedRequest = requestId;
+        });
+      } finally {
+        await session.endSession();
+      }
+
+      return res.json({
+        success: true,
+        message: "Caregiver replacement completed successfully.",
+        requestId: completedRequest,
+      });
+    } catch (error) {
+      console.error(
+        "Complete caregiver replacement error:",
+        error
+      );
+
+      return res.status(409).json({
+        success: false,
+        message:
+          "Unable to complete the caregiver replacement. No completed transition was confirmed.",
+      });
+    }
+  }
+);
+
+
+ // Admin completes a patient-requested disconnection
+app.put(
+  "/admin/caregiver-replacement-requests/:requestId/complete-disconnection",
+  async (req, res) => {
+    const { requestId } = req.params;
+    const { adminEmail, adminPassword } = req.body;
+
+    if (!mongoose.isValidObjectId(requestId)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid request ID.",
+      });
+    }
+
+    try {
+      const admin = await UserModel.findOne({
+        email: String(adminEmail || "").trim().toLowerCase(),
+        role: "admin",
+      });
+
+      if (
+        !admin ||
+        !adminPassword ||
+        !(await bcrypt.compare(adminPassword, admin.password))
+      ) {
+        return res.status(403).json({
+          success: false,
+          message: "Invalid administrator credentials.",
+        });
+      }
+
+      const session = await mongoose.startSession();
+
+      try {
+        await session.withTransaction(async () => {
+          const request =
+            await CaregiverReplacementRequestModel.findOne({
+              _id: requestId,
+              requestType: "Disconnection",
+              requestedBy: "patient",
+              status: {
+                $in: ["Pending", "Under Review"],
+              },
+            }).session(session);
+
+          if (!request) {
+            throw new Error(
+              "No eligible patient disconnection request found."
+            );
+          }
+
+          const patient = await UserModel.findOne({
+            email: request.patientEmail,
+            role: "patient",
+          }).session(session);
+
+          if (!patient) {
+            throw new Error("Patient account not found.");
+          }
+
+          // Remove only this exact caregiver-patient relationship.
+          const result = await CaregiverLinkModel.deleteOne(
+            {
+              patientEmail: request.patientEmail,
+              caregiverEmail: request.currentCaregiverEmail,
+              status: "Accepted",
+            },
+            { session }
+          );
+
+          if (result.deletedCount !== 1) {
+            throw new Error(
+              "The active caregiver-patient connection was not found."
+            );
+          }
+
+          const completed =
+            await CaregiverReplacementRequestModel.updateOne(
+              {
+                _id: requestId,
+                status: request.status,
+                requestType: "Disconnection",
+                requestedBy: "patient",
+              },
+              {
+                $set: {
+                  status: "Completed",
+                  completedAt: new Date(),
+                },
+              },
+              { session }
+            );
+
+          if (completed.modifiedCount !== 1) {
+            throw new Error(
+              "Unable to complete the disconnection request."
+            );
+          }
+        });
+      } finally {
+        await session.endSession();
+      }
+
+      return res.json({
+        success: true,
+        message: "Caregiver disconnection completed successfully.",
+      });
+    } catch (error) {
+      console.error("Complete disconnection error:", error);
+
+      return res.status(409).json({
+        success: false,
+        message:
+          "Unable to complete disconnection. Please verify the request and relationship.",
+      });
+    }
+  }
+);
+
+
+ // Proposed caregiver — View pending invitations
+app.get(
+  "/caregiver/replacement-invitations/:email",
+  async (req, res) => {
+    try {
+      const caregiverEmail = String(req.params.email || "")
+        .trim()
+        .toLowerCase();
+
+      const caregiver = await UserModel.findOne({
+        email: caregiverEmail,
+        role: "caregiver",
+      }).select("_id");
+
+      if (!caregiver) {
+        return res.status(404).json({
+          success: false,
+          message: "Caregiver not found.",
+        });
+      }
+
+      const invitations =
+        await CaregiverReplacementRequestModel.find({
+          proposedCaregiverEmail: caregiverEmail,
+          status: "Awaiting Caregiver Response",
+          proposedCaregiverConsent: "Pending",
+          requestType: "Replacement",
+        })
+          .select(
+            "patientEmail requestedBy requestType " +
+            "status createdAt"
+          )
+          .sort({ createdAt: -1 })
+          .lean();
+
+      return res.json({
+        success: true,
+        invitations,
+      });
+    } catch (error) {
+      console.error(
+        "Caregiver replacement invitations error:",
+        error
+      );
+
+      return res.status(500).json({
+        success: false,
+        invitations: [],
+        message: "Unable to load caregiver invitations.",
+      });
+    }
+  }
+);
+
+
+ // Proposed caregiver — Accept or reject replacement invitation
+app.put(
+  "/caregiver/replacement-invitations/:requestId/respond",
+  async (req, res) => {
+    try {
+      const { requestId } = req.params;
+
+      const {
+        caregiverEmail,
+        decision,
+        remarks,
+      } = req.body;
+
+      if (!mongoose.isValidObjectId(requestId)) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid request ID.",
+        });
+      }
+
+      const email = String(caregiverEmail || "")
+        .trim()
+        .toLowerCase();
+
+      const responseRemarks = String(remarks || "").trim();
+
+      if (!["Accepted", "Rejected"].includes(decision)) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid response.",
+        });
+      }
+
+      if (
+        responseRemarks.length > 1000 ||
+        (decision === "Rejected" && !responseRemarks)
+      ) {
+        return res.status(400).json({
+          success: false,
+          message:
+            "A rejection reason is required (maximum 1000 characters).",
+        });
+      }
+
+      const caregiver = await UserModel.findOne({
+        email,
+        role: "caregiver",
+      }).select("_id");
+
+      if (!caregiver) {
+        return res.status(404).json({
+          success: false,
+          message: "Caregiver not found.",
+        });
+      }
+
+      const nextStatus =
+        decision === "Accepted"
+          ? "Awaiting Patient Confirmation"
+          : "Awaiting Replacement";
+
+      const updatedRequest =
+        await CaregiverReplacementRequestModel.findOneAndUpdate(
+          {
+            _id: requestId,
+            proposedCaregiverEmail: email,
+            requestType: "Replacement",
+            status: "Awaiting Caregiver Response",
+            proposedCaregiverConsent: "Pending",
+          },
+          {
+            $set: {
+              proposedCaregiverConsent: decision,
+              proposedCaregiverRemarks: responseRemarks,
+              patientConsent: "Pending",
+              status: nextStatus,
+              ...(decision === "Rejected"
+                ? { proposedCaregiverEmail: "" }
+                : {}),
+            },
+          },
+          {
+            new: true,
+            runValidators: true,
+          }
+        );
+
+      if (!updatedRequest) {
+        return res.status(409).json({
+          success: false,
+          message:
+            "Invitation unavailable, already answered, or not assigned to this caregiver.",
+        });
+      }
+
+      return res.json({
+        success: true,
+        message:
+          decision === "Accepted"
+            ? "Invitation accepted. Awaiting patient confirmation."
+            : "Invitation rejected. The administrator can propose another caregiver.",
+        request: updatedRequest,
+      });
+    } catch (error) {
+      console.error(
+        "Caregiver invitation response error:",
+        error
+      );
+
+      return res.status(500).json({
+        success: false,
+        message: "Unable to respond to the invitation.",
+      });
+    }
+  }
+);
+
+
+ // Patient — Respond to proposed replacement caregiver
+app.put(
+  "/patient/caregiver-replacement/:requestId/respond",
+  async (req, res) => {
+    try {
+      const { requestId } = req.params;
+      const {
+        patientEmail,
+        decision,
+        remarks,
+      } = req.body;
+
+      if (!mongoose.isValidObjectId(requestId)) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid request ID.",
+        });
+      }
+
+      const email = String(patientEmail || "")
+        .trim()
+        .toLowerCase();
+
+      const responseRemarks = String(remarks || "").trim();
+
+      if (!["Accepted", "Rejected"].includes(decision)) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid decision.",
+        });
+      }
+
+      if (
+        responseRemarks.length > 1000 ||
+        (decision === "Rejected" && !responseRemarks)
+      ) {
+        return res.status(400).json({
+          success: false,
+          message:
+            "Please provide a valid rejection reason (maximum 1000 characters).",
+        });
+      }
+
+      const patient = await UserModel.findOne({
+        email,
+        role: "patient",
+      }).select("_id");
+
+      if (!patient) {
+        return res.status(404).json({
+          success: false,
+          message: "Patient not found.",
+        });
+      }
+
+      const request =
+        await CaregiverReplacementRequestModel.findOne({
+          _id: requestId,
+          patientEmail: email,
+          requestType: "Replacement",
+          status: "Awaiting Patient Confirmation",
+          proposedCaregiverConsent: "Accepted",
+          patientConsent: "Pending",
+        });
+
+      if (!request) {
+        return res.status(409).json({
+          success: false,
+          message:
+            "This proposal is unavailable or has already been answered.",
+        });
+      }
+
+      // Verify the current caregiver relationship still exists.
+      const currentLink = await CaregiverLinkModel.findOne({
+        patientEmail: email,
+        caregiverEmail: request.currentCaregiverEmail,
+        status: "Accepted",
+      });
+
+      if (!currentLink) {
+        return res.status(409).json({
+          success: false,
+          message:
+            "The original caregiver connection is no longer active.",
+        });
+      }
+
+      const nextStatus =
+        decision === "Accepted"
+          ? "Approved"
+          : "Awaiting Replacement";
+
+      const updatedRequest =
+        await CaregiverReplacementRequestModel.findOneAndUpdate(
+          {
+            _id: requestId,
+            patientEmail: email,
+            status: "Awaiting Patient Confirmation",
+            patientConsent: "Pending",
+            proposedCaregiverConsent: "Accepted",
+          },
+          {
+            $set: {
+  patientConsent: decision,
+  patientRemarks: responseRemarks,
+  status: nextStatus,
+              ...(decision === "Rejected"
+                ? {
+                    proposedCaregiverEmail: "",
+                    proposedCaregiverConsent: "Pending",
+                  }
+                : {}),
+            },
+          },
+          {
+            new: true,
+            runValidators: true,
+          }
+        );
+
+      if (!updatedRequest) {
+        return res.status(409).json({
+          success: false,
+          message:
+            "Request changed. Please refresh and try again.",
+        });
+      }
+
+      return res.json({
+        success: true,
+        message:
+          decision === "Accepted"
+            ? "Proposal accepted. Awaiting administrator completion."
+            : "Proposal rejected. The administrator may propose another caregiver.",
+        request: updatedRequest,
+      });
+    } catch (error) {
+      console.error(
+        "Patient replacement response error:",
+        error
+      );
+
+      return res.status(500).json({
+        success: false,
+        message: "Unable to respond to the proposal.",
+      });
+    }
+  }
+);
+
+
+
+
+
+// Direct caregiver disconnection is disabled.
+// All changes must use the reviewed caregiver-change workflow.
+app.delete("/caregiver-links/disconnect", (req, res) => {
+  return res.status(403).json({
+    success: false,
+    message:
+      "Direct disconnection is not allowed. Please submit a caregiver change request for administrator review.",
+  });
+});
+
 
 app.put(
   "/user/profile-picture",
@@ -4705,6 +6670,19 @@ app.post("/patient/request-caregiver", async (req, res) => {
         message: "Caregiver account not found.",
       });
     }
+
+    const activeCaregiver = await CaregiverLinkModel.findOne({
+  patientEmail: patient.email,
+  status: "Accepted",
+});
+
+if (activeCaregiver) {
+  return res.status(409).json({
+    success: false,
+    message:
+      "You already have an active caregiver. You can only have one caregiver at a time. Please submit a caregiver replacement request if you wish to change your caregiver.",
+  });
+}
 
     const existingLink = await CaregiverLinkModel.findOne({
       patientEmail: patient.email,
@@ -5194,6 +7172,7 @@ app.get("/patient/search-caregivers", async (req, res) => {
 
     const filter = {
       role: "caregiver",
+      professionalVerificationStatus: "Verified",
     };
 
     if (search.trim()) {
@@ -6213,6 +8192,135 @@ const normalizeMedicationNameForLookup = (value) =>
     .replace(/[^a-z0-9]+/g, " ")
     .replace(/\s+/g, " ");
 
+
+
+
+const chatbotAnswers = {
+  ADD_MEDICATION: {
+    en: "To add a medication, open Medications and select Add Medication. Enter the medication details or upload a prescription for assisted entry. Review everything before saving.",
+    ar: "لإضافة دواء، افتح صفحة الأدوية ثم اختر إضافة دواء. أدخل التفاصيل أو ارفع وصفة طبية للمساعدة في تعبئة البيانات. راجع جميع المعلومات قبل الحفظ.",
+    roles: ["patient"],
+  },
+
+  VIEW_SCHEDULE: {
+    en: "Open your Patient Dashboard to view today's scheduled doses, reminder times, and medication status.",
+    ar: "افتح لوحة تحكم المريض لعرض جرعات اليوم ومواعيد التذكيرات وحالة الأدوية.",
+    roles: ["patient"],
+  },
+
+  VIEW_PATIENTS: {
+    en: "Open the Caregiver Dashboard and go to My Patients. Select a linked patient to view their information.",
+    ar: "افتح لوحة تحكم مقدم الرعاية ثم انتقل إلى مرضاي، واختر المريض المرتبط لعرض معلوماته.",
+    roles: ["caregiver"],
+  },
+
+  CHANGE_LANGUAGE: {
+    en: "Open Settings, select Language, and choose English or Arabic. Your selected language is saved for future visits.",
+    ar: "افتح الإعدادات ثم اختر اللغة وحدد العربية أو الإنجليزية. سيتم حفظ اللغة المختارة لاستخدامها لاحقًا.",
+    roles: ["patient", "caregiver"],
+  },
+
+  CAREGIVER_HELP: {
+    en: "Patients can manage caregiver connections through the Caregiver page. Caregivers can manage patient-link requests through their linking page.",
+    ar: "يمكن للمريض إدارة ارتباط مقدم الرعاية من صفحة مقدم الرعاية، ويمكن لمقدم الرعاية إدارة طلبات ربط المرضى من صفحة الربط.",
+    roles: ["patient", "caregiver"],
+  },
+};
+
+app.post("/ml/chatbot", (req, res) => {
+  try {
+    const { message, language = "en", role } = req.body || {};
+
+    if (
+      typeof message !== "string" ||
+      !message.trim() ||
+      message.length > 500
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Please enter a valid question.",
+      });
+    }
+
+    const selectedLanguage =
+      language === "ar" ? "ar" : "en";
+
+    const selectedRole =
+      role === "caregiver" ? "caregiver" : "patient";
+
+    const result = predictChatbotIntent(message);
+
+    const answer = chatbotAnswers[result.intent];
+
+    const supportedForRole =
+      answer?.roles.includes(selectedRole);
+
+    if (
+      result.intent === "UNKNOWN" ||
+      !answer ||
+      !supportedForRole
+    ) {
+      return res.json({
+        success: true,
+        intent: "UNKNOWN",
+        score: result.score,
+        reply:
+          selectedLanguage === "ar"
+            ? "عذرًا، لم أفهم سؤالك بشكل كافٍ. يمكنك سؤالي عن كيفية استخدام صفحات وميزات MediMind."
+            : "Sorry, I couldn't understand your question well enough. You can ask me how to use MediMind's pages and features.",
+      });
+    }
+
+    return res.json({
+      success: true,
+      intent: result.intent,
+      score: result.score,
+      reply: answer[selectedLanguage],
+    });
+
+  } catch (error) {
+    console.error("MediMind Chatbot error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Unable to process chatbot request.",
+    });
+  }
+});
+
+
+app.post("/ml/classify-prescription", (req, res) => {
+  try {
+    const { text } = req.body;
+
+    if (
+      typeof text !== "string" ||
+      !text.trim() ||
+      text.length > 10000
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Please provide valid prescription text.",
+      });
+    }
+
+    const predictions = classifyPrescriptionText(text);
+
+    return res.json({
+      success: true,
+      algorithm: "TF-IDF + Logistic Regression",
+      predictions,
+    });
+  } catch (error) {
+    console.error("Prescription ML error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Prescription classification failed.",
+    });
+  }
+});
+
 // Add medication
 app.post("/medications",
   upload.single("prescription"),
@@ -6847,43 +8955,72 @@ app.get("/medications/:userEmail", async (req, res) => {
   }
 });
 
-// Delete medication
+
+ // Delete medication — only if inactive
 app.delete("/medications/:id", async (req, res) => {
   try {
     const { id } = req.params;
 
-    const deletedMedication =
-      await MedicationModel.findByIdAndDelete(id);
-
-    if (!deletedMedication) {
-      return res.status(404).send({
+    if (!mongoose.isValidObjectId(id)) {
+      return res.status(400).json({
         success: false,
-        message: "Medication not found",
+        message: "Invalid medication ID.",
       });
     }
 
+    const medication = await MedicationModel.findById(id);
+
+    if (!medication) {
+      return res.status(404).json({
+        success: false,
+        message: "Medication not found.",
+      });
+    }
+
+    // Prevent deleting active medications.
+    if (medication.isActive !== false) {
+      return res.status(409).json({
+        success: false,
+        message:
+          "Cannot delete an active medication. Please deactivate it in Edit Medication first.",
+      });
+    }
+
+    // Delete only when the medication is still inactive.
+    const deletedMedication =
+      await MedicationModel.findOneAndDelete({
+        _id: id,
+        isActive: false,
+      });
+
+    if (!deletedMedication) {
+      return res.status(409).json({
+        success: false,
+        message:
+          "Medication status changed. Please refresh and try again.",
+      });
+    }
+
+    // Remove upcoming reminders, but preserve dose history.
     await DoseRecordModel.deleteMany({
       medicationId: id,
+      status: "Upcoming",
     });
 
-    res.send({
+    return res.json({
       success: true,
       message: "Medication deleted successfully",
     });
   } catch (error) {
-    console.error(
-      "Medication Delete Error:",
-      error
-    );
+    console.error("Medication Delete Error:", error);
 
-    res.status(500).send({
+    return res.status(500).json({
       success: false,
-      message:
-        "Medication delete error: " +
-        error.message,
+      message: "Unable to delete medication.",
     });
   }
 });
+
 
 
 // Get one medication by ID
@@ -7644,12 +9781,297 @@ app.put("/patient/daily-routine/skip", async (req, res) => {
 });
 
 
-const conStr = "mongodb+srv://Sheikha:16S18247@cluster0.kru17mc.mongodb.net/MediMindDB"
+ // Patient and Caregiver — Submit Feedback
+app.post("/feedback/submit", async (req, res) => {
+  try {
+    const {
+      userEmail,
+      category,
+      message,
+      rating,
+    } = req.body;
+
+    const email = String(userEmail || "")
+      .trim()
+      .toLowerCase();
+
+    const feedbackMessage = String(message || "").trim();
+
+    const allowedCategories = [
+      "General Feedback",
+      "Suggestion",
+      "Reminder Effectiveness",
+      "Report Issue",
+    ];
+
+    if (
+      !email ||
+      !allowedCategories.includes(category) ||
+      !feedbackMessage ||
+      feedbackMessage.length > 2000
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Please provide valid feedback details.",
+      });
+    }
+
+    // Retrieve account details from the database.
+    const user = await UserModel.findOne({
+      email,
+      role: { $in: ["patient", "caregiver"] },
+    });
+
+    if (!user) {
+      return res.status(404).json({
+        success: false,
+        message: "Patient or caregiver account not found.",
+      });
+    }
+
+    // Reminder effectiveness applies to patients only.
+    if (
+      category === "Reminder Effectiveness" &&
+      user.role !== "patient"
+    ) {
+      return res.status(400).json({
+        success: false,
+        message:
+          "Reminder effectiveness ratings are for patients only.",
+      });
+    }
+
+    const requiresRating =
+      category === "Reminder Effectiveness";
+
+    const parsedRating =
+      rating === null ||
+      rating === undefined ||
+      rating === ""
+        ? null
+        : Number(rating);
+
+    if (
+      (requiresRating && parsedRating === null) ||
+      (parsedRating !== null &&
+        (!Number.isInteger(parsedRating) ||
+          parsedRating < 1 ||
+          parsedRating > 5))
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Please select a valid rating from 1 to 5.",
+      });
+    }
+
+    const feedback = await FeedbackModel.create({
+      userName: user.name,
+      userEmail: user.email,
+      userRole: user.role,
+      category,
+      message: feedbackMessage,
+      rating: parsedRating,
+      status: "New",
+    });
+
+    return res.status(201).json({
+      success: true,
+      message: "Feedback submitted successfully.",
+      feedbackId: feedback._id,
+    });
+
+  } catch (error) {
+    console.error("Feedback submission error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Unable to submit feedback.",
+    });
+  }
+});
+
+
+
+ // Admin — View submitted feedback
+app.post("/admin/feedback/list", async (req, res) => {
+  try {
+    const { adminEmail, adminPassword } = req.body;
+
+    const admin = await UserModel.findOne({
+      email: String(adminEmail || "").trim().toLowerCase(),
+      role: "admin",
+    });
+
+    if (
+      !admin ||
+      !adminPassword ||
+      !(await bcrypt.compare(adminPassword, admin.password))
+    ) {
+      return res.status(403).json({
+        success: false,
+        message: "Invalid administrator credentials.",
+      });
+    }
+
+    const feedbacks = await FeedbackModel.find()
+      .sort({ createdAt: -1 })
+      .lean();
+
+    return res.json({
+      success: true,
+      feedbacks,
+    });
+  } catch (error) {
+    console.error("Load admin feedback error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Unable to load feedback.",
+    });
+  }
+});
+
+
+ // Admin — Update feedback status and remarks
+app.put("/admin/feedback/:feedbackId/status", async (req, res) => {
+  try {
+    const { feedbackId } = req.params;
+    const {
+      adminEmail,
+      adminPassword,
+      status,
+      adminRemarks,
+    } = req.body;
+
+    if (!mongoose.isValidObjectId(feedbackId)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid feedback ID.",
+      });
+    }
+
+    if (!["New", "Under Review", "Resolved"].includes(status)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid feedback status.",
+      });
+    }
+
+    const remarks = String(adminRemarks || "").trim();
+
+    if (remarks.length > 1000) {
+      return res.status(400).json({
+        success: false,
+        message: "Remarks cannot exceed 1000 characters.",
+      });
+    }
+
+    const admin = await UserModel.findOne({
+      email: String(adminEmail || "").trim().toLowerCase(),
+      role: "admin",
+    });
+
+    if (
+      !admin ||
+      !adminPassword ||
+      !(await bcrypt.compare(adminPassword, admin.password))
+    ) {
+      return res.status(403).json({
+        success: false,
+        message: "Invalid administrator credentials.",
+      });
+    }
+
+    const feedback = await FeedbackModel.findByIdAndUpdate(
+      feedbackId,
+      {
+        $set: {
+          status,
+          adminRemarks: remarks,
+        },
+      },
+      {
+        new: true,
+        runValidators: true,
+      }
+    );
+
+    if (!feedback) {
+      return res.status(404).json({
+        success: false,
+        message: "Feedback not found.",
+      });
+    }
+
+    return res.json({
+      success: true,
+      message: "Feedback updated successfully.",
+      feedback,
+    });
+  } catch (error) {
+    console.error("Update feedback status error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Unable to update feedback.",
+    });
+  }
+});
+
+
+
+const conStr = process.env.MONGO_URI
+ 
 
 mongoose
   .connect(conStr)
   .then(() => {
     console.log("Database Connected..");
+   let checkingDoses = false;
+
+const checkMissedDoses = async () => {
+  if (checkingDoses) return;
+
+  checkingDoses = true;
+
+  try {
+    const today = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Muscat",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(new Date());
+
+    const patientEmails = await MedicationModel.distinct(
+      "userEmail",
+      { isActive: true }
+    );
+
+    const patients = await UserModel.find({
+      role: "patient",
+      email: { $in: patientEmails },
+    });
+
+    for (const patient of patients) {
+      try {
+        await generateTodayDosesForPatient(patient, today);
+      } catch (error) {
+        console.error("Automatic dose generation error:", error);
+      }
+    }
+
+    await markOverdueDosesAsMissed();
+
+  } catch (error) {
+    console.error("Automatic dose check error:", error);
+  } finally {
+    checkingDoses = false;
+  }
+};
+
+checkMissedDoses();
+
+setInterval(checkMissedDoses, 30000);
 
     app.listen(3002, () => {
       console.log("Server Connected at port no 3002");

@@ -1,0 +1,385 @@
+
+[
+  {
+    "text": "Take 1 tablet once daily for 7 days",
+    "labels": ["SCHEDULE", "DURATION"]
+  },
+  {
+    "text": "Take 2 tablets 4 times a day for 4 days",
+    "labels": ["SCHEDULE", "DURATION"]
+  },
+  {
+    "text": "Take 1 capsule twice daily",
+    "labels": ["SCHEDULE"]
+  },
+  {
+    "text": "Use 2 drops in each eye three times a day",
+    "labels": ["SCHEDULE"]
+  },
+  {
+    "text": "Take 1 tablet every 8 hours",
+    "labels": ["SCHEDULE"]
+  },
+  {
+    "text": "Take 1 tablet if necessary",
+    "labels": ["SCHEDULE"]
+  },
+  {
+    "text": "Take 2 tablets four times daily",
+    "labels": ["SCHEDULE"]
+  },
+  {
+    "text": "Take one capsule every morning",
+    "labels": ["SCHEDULE"]
+  },
+  {
+    "text": "Continue treatment for 10 days",
+    "labels": ["DURATION"]
+  },
+  {
+    "text": "Duration 14 days",
+    "labels": ["DURATION"]
+  },
+  {
+    "text": "7 Days",
+    "labels": ["DURATION"]
+  },
+  {
+    "text": "10 Davs",
+    "labels": ["DURATION"]
+  },
+  {
+    "text": "Do not take more than 2 tablets every 6 hours",
+    "labels": ["WARNING"]
+  },
+  {
+    "text": "Do not exceed the prescribed dose",
+    "labels": ["WARNING"]
+  },
+  {
+    "text": "Keep out of reach of children",
+    "labels": ["WARNING"]
+  },
+  {
+    "text": "Stop taking this medicine if an allergic reaction occurs",
+    "labels": ["WARNING"]
+  },
+  {
+    "text": "Take after food",
+    "labels": ["FOOD_INSTRUCTION"]
+  },
+  {
+    "text": "Take with meals",
+    "labels": ["FOOD_INSTRUCTION"]
+  },
+  {
+    "text": "To be taken with or after food",
+    "labels": ["FOOD_INSTRUCTION"]
+  },
+  {
+    "text": "Take before breakfast",
+    "labels": ["FOOD_INSTRUCTION"]
+  },
+  {
+    "text": "For pain and fever, take it after food",
+    "labels": ["FOOD_INSTRUCTION"]
+  },
+  {
+    "text": "Tablet Paracetamol 500Mg",
+    "labels": ["MEDICATION_HEADER"]
+  },
+  {
+    "text": "Capsule Amoxicillin 500mg",
+    "labels": ["MEDICATION_HEADER"]
+  },
+  {
+    "text": "Tablet Ibuprofen 400Mg",
+    "labels": ["MEDICATION_HEADER"]
+  },
+  {
+    "text": "Issue Date 15/11/2026",
+    "labels": ["OTHER"]
+  },
+  {
+    "text": "Batch 0526010",
+    "labels": ["OTHER"]
+  },
+  {
+    "text": "Emergency Clinic",
+    "labels": ["OTHER"]
+  },
+  {
+    "text": "Expiry Date 31/07/2029",
+    "labels": ["OTHER"]
+  },
+
+{
+  "text": "Take two tablets four times daily",
+  "labels": ["SCHEDULE"]
+},
+{
+  "text": "Take 2 tablets 4 times a day for 5 days",
+  "labels": ["SCHEDULE", "DURATION"]
+},
+{
+  "text": "Take one capsule three times daily for 7 days",
+  "labels": ["SCHEDULE", "DURATION"]
+},
+{
+  "text": "Use one tablet every morning",
+  "labels": ["SCHEDULE"]
+},
+{
+  "text": "Take one tablet at bedtime",
+  "labels": ["SCHEDULE"]
+},
+{
+  "text": "Take 1 tablet if necessary for pain",
+  "labels": ["SCHEDULE"]
+},
+{
+  "text": "Take 5 ml twice daily",
+  "labels": ["SCHEDULE"]
+},
+{
+  "text": "Take 2 puffs every 12 hours",
+  "labels": ["SCHEDULE"]
+},
+{
+  "text": "Use one eye drop every evening",
+  "labels": ["SCHEDULE"]
+},
+{
+  "text": "Take 1 tablet after breakfast for 3 days",
+  "labels": ["SCHEDULE", "DURATION", "FOOD_INSTRUCTION"]
+},
+{
+  "text": "Continue taking this medication for 5 days",
+  "labels": ["DURATION"]
+},
+{
+  "text": "Treatment duration is 21 days",
+  "labels": ["DURATION"]
+},
+{
+  "text": "Use for 2 weeks",
+  "labels": ["DURATION"]
+},
+{
+  "text": "Complete the prescribed 10 day course",
+  "labels": ["DURATION"]
+},
+{
+  "text": "Take after eating",
+  "labels": ["FOOD_INSTRUCTION"]
+},
+{
+  "text": "Take medication with food",
+  "labels": ["FOOD_INSTRUCTION"]
+},
+{
+  "text": "Take on an empty stomach before breakfast",
+  "labels": ["FOOD_INSTRUCTION"]
+},
+{
+  "text": "For pain and fever take after meals",
+  "labels": ["FOOD_INSTRUCTION"]
+},
+{
+  "text": "Swallow with water after food",
+  "labels": ["FOOD_INSTRUCTION"]
+},
+{
+  "text": "Do not take more than the prescribed amount",
+  "labels": ["WARNING"]
+},
+{
+  "text": "Do not exceed four doses in 24 hours",
+  "labels": ["WARNING"]
+},
+{
+  "text": "Maximum two tablets every six hours",
+  "labels": ["WARNING"]
+},
+{
+  "text": "Do not double the dose if you miss one",
+  "labels": ["WARNING"]
+},
+{
+  "text": "Consult your doctor if symptoms persist",
+  "labels": ["WARNING"]
+},
+{
+  "text": "Tablet Cetirizine 10mg",
+  "labels": ["MEDICATION_HEADER"]
+},
+{
+  "text": "Capsule Omeprazole 20mg",
+  "labels": ["MEDICATION_HEADER"]
+},
+{
+  "text": "Tablet Metformin 500mg",
+  "labels": ["MEDICATION_HEADER"]
+},
+{
+  "text": "Hospital registration number 824625",
+  "labels": ["OTHER"]
+},
+{
+  "text": "Al Mawaleh Health Center",
+  "labels": ["OTHER"]
+},
+{
+  "text": "Prescription issued by Emergency Clinic",
+  "labels": ["OTHER"]
+},
+
+{
+  "text": "Tablet Ibuprofen 200mg",
+  "labels": ["MEDICATION_HEADER"]
+},
+{
+  "text": "Tablet Ibuprofen 600mg",
+  "labels": ["MEDICATION_HEADER"]
+},
+{
+  "text": "Tablet Paracetamol 1000mg",
+  "labels": ["MEDICATION_HEADER"]
+},
+{
+  "text": "Tablet Naproxen 250mg",
+  "labels": ["MEDICATION_HEADER"]
+},
+{
+  "text": "Capsule Amoxicillin 250mg",
+  "labels": ["MEDICATION_HEADER"]
+},
+{
+  "text": "Capsule Doxycycline 100mg",
+  "labels": ["MEDICATION_HEADER"]
+},
+{
+  "text": "Tablet Losartan 50mg",
+  "labels": ["MEDICATION_HEADER"]
+},
+{
+  "text": "Tablet Amlodipine 5mg",
+  "labels": ["MEDICATION_HEADER"]
+},
+{
+  "text": "Tablet Atorvastatin 20mg",
+  "labels": ["MEDICATION_HEADER"]
+},
+{
+  "text": "Tablet Levothyroxine 50mcg",
+  "labels": ["MEDICATION_HEADER"]
+},
+{
+  "text": "Capsule Fluconazole 150mg",
+  "labels": ["MEDICATION_HEADER"]
+},
+{
+  "text": "Tablet Metformin 850mg",
+  "labels": ["MEDICATION_HEADER"]
+},
+
+{
+  "text": "Administer one capsule in the evening",
+  "labels": ["SCHEDULE"]
+},
+{
+  "text": "Give 5 ml every morning",
+  "labels": ["SCHEDULE"]
+},
+{
+  "text": "Swallow two tablets at bedtime",
+  "labels": ["SCHEDULE"]
+},
+{
+  "text": "Use one dose when symptoms appear",
+  "labels": ["SCHEDULE"]
+},
+{
+  "text": "Take three capsules per day",
+  "labels": ["SCHEDULE"]
+},
+{
+  "text": "Take one tablet morning and evening for 5 days",
+  "labels": ["SCHEDULE", "DURATION"]
+},
+{
+  "text": "Administer 2 drops daily for 6 days",
+  "labels": ["SCHEDULE", "DURATION"]
+},
+{
+  "text": "Use 10 ml every night for 3 days",
+  "labels": ["SCHEDULE", "DURATION"]
+},
+{
+  "text": "Continue this medicine for twelve days",
+  "labels": ["DURATION"]
+},
+{
+  "text": "Finish the treatment within 6 days",
+  "labels": ["DURATION"]
+},
+{
+  "text": "Treatment period is 9 days",
+  "labels": ["DURATION"]
+},
+{
+  "text": "Complete the medication course for 8 days",
+  "labels": ["DURATION"]
+},
+{
+  "text": "Never take more than the recommended dose",
+  "labels": ["WARNING"]
+},
+{
+  "text": "Maximum daily dosage must not be exceeded",
+  "labels": ["WARNING"]
+},
+{
+  "text": "Avoid taking additional tablets within six hours",
+  "labels": ["WARNING"]
+},
+{
+  "text": "Do not consume more than three doses in one day",
+  "labels": ["WARNING"]
+},
+{
+  "text": "Swallow the medicine after your lunch",
+  "labels": ["FOOD_INSTRUCTION"]
+},
+{
+  "text": "Consume with a full meal",
+  "labels": ["FOOD_INSTRUCTION"]
+},
+{
+  "text": "Take this medication on an empty stomach",
+  "labels": ["FOOD_INSTRUCTION"]
+},
+{
+  "text": "Administer immediately after eating",
+  "labels": ["FOOD_INSTRUCTION"]
+},
+{
+  "text": "Tablet Loratadine 10mg",
+  "labels": ["MEDICATION_HEADER"]
+},
+{
+  "text": "Capsule Gabapentin 300mg",
+  "labels": ["MEDICATION_HEADER"]
+},
+{
+  "text": "Pharmacy reference code 674831",
+  "labels": ["OTHER"]
+},
+{
+  "text": "Prescription printed by outpatient clinic",
+  "labels": ["OTHER"]
+}
+
+
+
+]

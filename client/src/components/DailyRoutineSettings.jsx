@@ -4,6 +4,11 @@ import { Button } from "reactstrap";
 import { useDispatch, useSelector } from "react-redux";
 import { updateUser } from "../features/UserSlice";
 import axios from "axios";
+import {
+  MEAL_TIME_RULES,
+  isWithinMealRange,
+   getRoutineGapWarnings,
+} from "./mealTimeRules";
 
 
 const primaryBlue = "var(--dr-accent)";
@@ -41,6 +46,8 @@ const DailyRoutineSettings = () => {
 
   const [dailyRoutine, setDailyRoutine] =
     useState(initialRoutine);
+
+    const routineGapWarnings = getRoutineGapWarnings(dailyRoutine);
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -116,19 +123,19 @@ const DailyRoutineSettings = () => {
   };
 
   const recommendedMealTimes = {
-    breakfast: t(
-      "Recommended: 7:00 AM – 8:00 AM",
-      "الوقت المقترح: ٧:٠٠ – ٨:٠٠ صباحًا"
-    ),
-    lunch: t(
-      "Recommended: 12:00 PM – 1:00 PM",
-      "الوقت المقترح: ١٢:٠٠ – ١:٠٠ ظهرًا"
-    ),
-    dinner: t(
-      "Recommended: 6:00 PM – 7:00 PM",
-      "الوقت المقترح: ٦:٠٠ – ٧:٠٠ مساءً"
-    ),
-  };
+  breakfast: t(
+    "Recommended: 7:00 AM – 8:00 AM",
+    "الوقت المقترح: ٧:٠٠ – ٨:٠٠ صباحًا"
+  ),
+  lunch: t(
+    "Recommended: 12:00 PM – 1:00 PM",
+    "الوقت المقترح: ١٢:٠٠ – ١:٠٠ ظهرًا"
+  ),
+  dinner: t(
+    "Recommended: 6:00 PM – 7:00 PM",
+    "الوقت المقترح: ٦:٠٠ – ٧:٠٠ مساءً"
+  ),
+};
 
   const updateTime = (activity, value) => {
     setDailyRoutine((previous) => ({
@@ -419,18 +426,71 @@ const response = await axios.put(
         />
       </label>
 
-      {recommendedMealTimes[activity.key] && (
-        <p
+     {MEAL_TIME_RULES[activity.key] && (
+  <>
+    <p
+      style={{
+        color: "var(--dr-muted, #58759C)",
+        fontSize: "14px",
+        marginTop: "10px",
+        marginBottom: 0,
+      }}
+    >
+      ⏰ {t("Recommended:", "الوقت المقترح:")}{" "}
+      {isArabic
+        ? MEAL_TIME_RULES[activity.key].labelAr
+        : MEAL_TIME_RULES[activity.key].label}
+    </p>
+
+    {dailyRoutine[activity.key] &&
+      !isWithinMealRange(
+        activity.key,
+        dailyRoutine[activity.key]
+      ) && (
+        <div
+          role="status"
           style={{
-            color: "var(--dr-muted)",
-            fontSize: "13px",
+            background: "#FFF7E6",
+            color: "#92400E",
+            borderRadius: "8px",
+            padding: "10px 12px",
             marginTop: "10px",
-            marginBottom: 0,
+            fontSize: "13px",
+            lineHeight: 1.6,
           }}
         >
-          ⏰ {recommendedMealTimes[activity.key]}
-        </p>
+⚠️ {t(
+  `We recommend scheduling ${getActivityLabel(activity.key).toLowerCase()} between ${MEAL_TIME_RULES[activity.key].label}.`,
+  `ننصح بتحديد موعد ${getActivityLabel(activity.key)} خلال الفترة ${MEAL_TIME_RULES[activity.key].labelAr}.`
+)}
+        </div>
       )}
+  </>
+)}
+
+{routineGapWarnings
+  .filter((warning) => warning.to === activity.key)
+  .map((warning) => (
+    <div
+      key={`${warning.from}-${warning.to}`}
+      role="status"
+      style={{
+        background: "#FFF7E6",
+        color: "#92400E",
+        borderRadius: "8px",
+        padding: "10px 12px",
+        marginTop: "10px",
+        fontSize: "13px",
+        lineHeight: 1.6,
+      }}
+    >
+      ⚠️ {t(
+        `We recommend allowing at least ${warning.minMinutes} minutes between ${getActivityLabel(warning.from).toLowerCase()} and ${getActivityLabel(warning.to).toLowerCase()}. Your current gap is ${warning.actualMinutes} minute(s).`,
+        `ننصح بترك فترة لا تقل عن ${warning.minMinutes} دقيقة بين ${getActivityLabel(warning.from)} و${getActivityLabel(warning.to)}. الفترة الحالية هي ${warning.actualMinutes} دقيقة.`
+      )}
+    </div>
+  ))}
+  
     </div>
   );
 

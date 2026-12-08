@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import axios from "axios";
-
+import { createWorker } from "tesseract.js";
 import { Container, Row, Col, Card, CardBody, Button, FormGroup, Label, Input, Alert, } from "reactstrap";
 
 import { useSelector } from "react-redux";
@@ -10,7 +10,7 @@ import { FaCloudUploadAlt, FaFilePdf, FaImage, FaInfoCircle, } from "react-icons
 import Header from "./Header";
 import Footer from "./Footer";
 import omanMedications from "../data/omanmedications.json";
-
+import { FiTrash2 } from "react-icons/fi";
 
 const today = new Date().toLocaleDateString("en-CA");
 
@@ -81,6 +81,410 @@ const getMedicationDisplayName = (medication) => {
       .trim() || name
   );
 };
+
+
+const normalize = (value) =>
+  String(value || "")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+
+
+const extractDuration = (text) => {
+  const value = String(text || "");
+
+  // Recognize:
+  // 10 Days
+  // *10 Days
+  // 10 Davs (OCR mistake)
+  // for 7 days
+  // Duration: 14 days
+
+  const match = value.match(
+    /(?:\b(?:for|duration)\s*:?\s*|\*\s*|\b)(\d{1,3})\s*(days?|davs?)\b/i
+  );
+
+  if (!match) return "";
+
+  const days = Number(match[1]);
+
+  if (
+    !Number.isInteger(days) ||
+    days < 1 ||
+    days > 365
+  ) {
+    return "";
+  }
+
+  return `${days} days`;
+};
+
+
+
+const detectDoseNotation = (text) => {
+  const lines = String(text || "").split(/\r?\n/);
+
+  for (const line of lines) {
+    // Find notation that looks like 1-1, l-l, 1-1-1, etc.
+    const match = line.match(
+      /(?:^|[\s:])([0-9lI])\s*[-–]\s*([0-9lI])(?:\s*[-–]\s*([0-9lI]))?(?=\s|$|[.,;])/ 
+    );
+
+    if (!match) continue;
+
+    const amounts = match.slice(1, 4)
+      .filter((value) => value !== undefined)
+      .map((value) =>
+        /^[lI]$/.test(value) ? 1 : Number(value)
+      );
+
+    return {
+      notation: match[0].trim(),
+      amounts,
+      frequency:
+        amounts.length === 2
+          ? "Twice daily"
+          : "Three times daily",
+      needsConfirmation: /[lI]/.test(match[0]),
+    };
+  }
+
+  return null;
+};
+
+const extractFrequency = (text) => {
+  const value = String(text || "").toLowerCase();
+
+  const candidates = new Set();
+
+  // Recognize custom hourly, daily and weekly intervals.
+  const intervalPattern =
+    /\bevery\s+(\d+)\s*(hours?|hrs?|days?|weeks?)\b/gi;
+
+  for (const match of value.matchAll(intervalPattern)) {
+    const interval = Number(match[1]);
+    const rawUnit = match[2].toLowerCase();
+
+    if (!Number.isSafeInteger(interval) || interval < 1) {
+      return "";
+    }
+
+    const unit = rawUnit.startsWith("h")
+      ? "hour"
+      : rawUnit.startsWith("d")
+        ? "day"
+        : "week";
+
+    // The existing scheduler supports hourly intervals
+    // that divide evenly into 24 hours.
+    if (unit === "hour" && 24 % interval !== 0) {
+      return "";
+    }
+
+    candidates.add(
+      `Every ${interval} ${unit}${interval === 1 ? "" : "s"}`
+    );
+  }
+
+  if (/\b(?:three times daily|3 times (?:a |per )?day|tid|tds)\b/.test(value))
+    candidates.add("Three times daily");
+
+  if (/\b(?:twice daily|two times daily|2 times (?:a |per )?day|bid|bd)\b/.test(value))
+    candidates.add("Twice daily");
+
+  if (/\b(?:once daily|one time daily|1 time (?:a |per )?day|every day|od)\b/.test(value))
+    candidates.add("Once daily");
+
+  if (/\b(?:once weekly|every week)\b/.test(value))
+    candidates.add("Weekly");
+
+  if (/\b(?:as needed|prn|if necessary|if needed|when necessary)\b/.test(value))
+    candidates.add("As needed");
+
+  // Recognize dose notation without counting zero doses.
+  const notation = detectDoseNotation(text);
+
+  if (notation && !notation.needsConfirmation) {
+    const count = notation.amounts.filter(
+      (amount) => amount > 0
+    ).length;
+
+    const frequencyMap = {
+      1: "Once daily",
+      2: "Twice daily",
+      3: "Three times daily",
+    };
+
+    if (frequencyMap[count]) {
+      candidates.add(frequencyMap[count]);
+    }
+  }
+
+  // Do not guess when instructions conflict.
+  return candidates.size === 1
+    ? [...candidates][0]
+    : "";
+};
+
+const extractTiming = (text) => {
+  const value = text.toLowerCase();
+
+  if (/\b(?:after meals?|after food|with food completed)\b/.test(value))
+    return "After Meal";
+
+  if (/\b(?:before meals?|before food|empty stomach)\b/.test(value))
+    return "Before Meal";
+
+  if (/\b(?:with meals?|with food)\b/.test(value))
+    return "With Meal";
+
+  if (/\b(?:at bedtime|before sleep)\b/.test(value))
+    return "Before Sleep";
+
+  if (/\b(?:on waking|upon waking)\b/.test(value))
+    return "At Wake Time";
+
+  return "";
+};
+
+const extractDosage = (text) => {
+  const match = text.match(
+    /\b(?:take|use|apply|instill)\s+(\d+(?:\.\d+)?)\s*(tablets?|capsules?|pills?|drops?|puffs?|patches?|ml|units?)\b/i
+  );
+
+  if (!match) {
+    return { dosageAmount: "", dosageUnit: "" };
+  }
+
+  return {
+    dosageAmount: match[1],
+    dosageUnit: match[2].toLowerCase(),
+  };
+};
+
+const extractReminderTimes = (text) => {
+  const times = [];
+  const regex = /\b([01]?\d|2[0-3]):([0-5]\d)\s*(AM|PM)?\b/gi;
+
+  for (const match of text.matchAll(regex)) {
+    let hour = Number(match[1]);
+    const minute = match[2];
+    const period = match[3]?.toUpperCase();
+
+    if (period === "PM" && hour < 12) hour += 12;
+    if (period === "AM" && hour === 12) hour = 0;
+
+    times.push(
+      `${String(hour).padStart(2, "0")}:${minute}`
+    );
+  }
+
+  return [...new Set(times)];
+};
+
+const extractStrength = (text) => {
+  const match = text.match(
+    /\b(\d+(?:\.\d+)?)\s*(mcg|mg|g|ml|iu)\b/i
+  );
+
+  return match ? `${match[1]} ${match[2]}` : "";
+};
+
+const extractMedicationForm = (text) => {
+  const value = text.toLowerCase();
+
+  if (/\b(?:eye drops?|ophthalmic)\b/.test(value))
+    return "Eye Drops";
+  if (/\b(?:ear drops?|otic)\b/.test(value))
+    return "Ear Drops";
+  if (/\b(?:capsules?|caps)\b/.test(value))
+    return "Capsule";
+  if (/\b(?:tablets?|tabs)\b/.test(value))
+    return "Tablet";
+  if (/\b(?:syrup|oral solution|liquid)\b/.test(value))
+    return "Liquid/Syrup";
+  if (/\b(?:cream|ointment)\b/.test(value))
+    return "Cream/Ointment";
+  if (/\b(?:inhaler)\b/.test(value))
+    return "Inhaler";
+  if (/\b(?:injection|injectable)\b/.test(value))
+    return "Injection";
+  if (/\b(?:patch)\b/.test(value))
+    return "Patch";
+  if (/\b(?:suppository)\b/.test(value))
+    return "Suppository";
+
+  return "";
+};
+
+const parseBlock = (text, medication = null) => {
+  const dosage = extractDosage(text);
+
+  return {
+    id: `ocr-${Math.random().toString(36).slice(2)}`,
+    medicationName: medication?.name || "",
+    medicationCatalogId: medication?.id || "",
+    matchedMedication: medication,
+    strength: extractStrength(text),
+    medicationForm: extractMedicationForm(text),
+    dosageAmount: dosage.dosageAmount,
+    dosageUnit: dosage.dosageUnit,
+    frequency: extractFrequency(text),
+    timing: extractTiming(text),
+    reminderTimes: extractReminderTimes(text),
+    duration: extractDuration(text),
+    startDate: "",
+    endDate: "",
+    instructions: text.trim(),
+    sourceText: text.trim(),
+  };
+};
+
+const parsePrescription = (
+  ocrText,
+  medicationOptions = []
+) => {
+  const lines = String(ocrText || "")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+
+  if (!lines.length) return [];
+
+  // Match medication headings against the Oman catalog.
+  const catalog = medicationOptions
+    .filter((medication) =>
+      normalize(medication.name).length >= 5
+    )
+    .sort(
+      (a, b) =>
+        normalize(b.name).length -
+        normalize(a.name).length
+    );
+
+  const blocks = [];
+  let current = null;
+
+  for (const line of lines) {
+    const normalizedLine = ` ${normalize(line)} `;
+
+    const medication = catalog.find((item) => {
+      const cleanName = normalize(item.name);
+      return normalizedLine.includes(` ${cleanName} `);
+    });
+
+    if (medication) {
+      if (current) blocks.push(current);
+
+      current = {
+        medication,
+        lines: [line],
+      };
+    } else if (current) {
+      current.lines.push(line);
+    }
+  }
+
+  if (current) blocks.push(current);
+
+  // If no catalog match is found, still show the OCR text
+  // for manual review instead of guessing a medicine.
+
+
+if (!blocks.length) {
+  const fullText = lines.join("\n");
+
+  // Example: Tablet Ibuprofen 400Mg
+  const nameMatch = fullText.match(
+    /\b(?:Tablet|Capsule)\s+([A-Za-z][A-Za-z-]*(?:\s+[A-Za-z][A-Za-z-]*){0,2}?)\s+\d+(?:\.\d+)?\s*(?:mg|mcg|g)\b/i
+  );
+
+  const extracted = parseBlock(fullText);
+
+  const genericName = nameMatch?.[1]?.trim() || "";
+  const strength = extracted.strength;
+
+  const normalizeName = (value) =>
+    String(value || "")
+      .toLowerCase()
+      .replace(/\b\d+(?:\.\d+)?\s*(mg|mcg|g)\b/g, "")
+      .replace(/[^a-z]/g, "");
+
+  const normalizeStrength = (value) => {
+    const match = String(value || "").match(
+      /(\d+(?:\.\d+)?)\s*(mg|mcg|g)\b/i
+    );
+
+    return match
+      ? `${Number(match[1])}${match[2].toLowerCase()}`
+      : "";
+  };
+
+  const expectedStrength = normalizeStrength(strength);
+
+  const ingredientMatches = medicationOptions.filter(
+    (medication) => {
+      const ingredients = [
+        medication.activeIngredient1,
+        medication.activeIngredient2,
+      ];
+
+      const matchingIngredient = ingredients.some(
+        (ingredient) =>
+          normalizeName(ingredient) === normalizeName(genericName) &&
+          normalizeStrength(ingredient) === expectedStrength
+      );
+
+      const matchingStrength =
+        normalizeStrength(medication.strength) ===
+        expectedStrength;
+
+      const matchingForm =
+        extracted.medicationForm === "Tablet"
+          ? /tablet/i.test(medication.form || "")
+          : extracted.medicationForm === "Capsule"
+            ? /capsule/i.test(medication.form || "")
+            : false;
+
+      return (
+        genericName &&
+        expectedStrength &&
+        matchingIngredient &&
+        matchingStrength &&
+        matchingForm
+      );
+    }
+  );
+
+  // Keep the prescribed generic name.
+  // Do not silently replace it with a brand name.
+  const verifiedName =
+    ingredientMatches.length > 0
+      ? `${genericName} ${strength}`
+      : genericName;
+
+  return [
+    {
+      ...extracted,
+      medicationName: verifiedName,
+      matchedMedication: null,
+      medicationCatalogId: "",
+    },
+  ];
+}
+
+
+
+  return blocks.map((block) =>
+    parseBlock(
+      block.lines.join("\n"),
+      block.medication
+    )
+  );
+};
+
 
 const Addmedication = () => {
 
@@ -194,6 +598,88 @@ const Addmedication = () => {
   const dailyRoutine = user?.dailyRoutine || null;
 
 
+useEffect(() => {
+  if (!user?.email) {
+    setExistingMedicationNames([]);
+    return;
+  }
+
+  let cancelled = false;
+
+  const loadExistingMedicationNames = async () => {
+    try {
+      const response = await axios.get(
+        `http://localhost:3002/medications/${encodeURIComponent(user.email)}`
+      );
+
+if (!cancelled) {
+  const medications = response.data.medications || [];
+
+  console.log("EARLY DUPLICATE CHECK:", {
+    count: medications.length,
+    names: medications.map((med) => med.medicationName),
+  });
+
+  setExistingMedicationNames(medications);
+}
+    } catch (error) {
+      console.error("Early duplicate check error:", error);
+    }
+  };
+
+  loadExistingMedicationNames();
+
+  return () => {
+    cancelled = true;
+  };
+}, [user?.email]);
+
+
+const normalizeDuplicateName = (value) =>
+  String(value || "")
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, " ");
+
+const normalizeSimilarName = (value) =>
+  normalizeDuplicateName(value)
+    .replace(/\b\d+(?:\.\d+)?\s*(mg|mcg|g|ml|iu)\b/g, " ")
+    .replace(/\b(tablets?|capsules?|softgels?)\b/g, " ")
+    .replace(/[^a-z0-9]/g, "");
+
+const medicationNameDistance = (first, second) => {
+  const a = normalizeSimilarName(first);
+  const b = normalizeSimilarName(second);
+
+  let previous = Array.from(
+    { length: b.length + 1 },
+    (_, index) => index
+  );
+
+  for (let i = 1; i <= a.length; i++) {
+    const current = [i];
+
+    for (let j = 1; j <= b.length; j++) {
+      current[j] = Math.min(
+        previous[j] + 1,
+        current[j - 1] + 1,
+        previous[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)
+      );
+    }
+
+    previous = current;
+  }
+
+  return previous[b.length];
+};
+
+const normalizeIngredient = (value) =>
+  String(value || "")
+    .toLowerCase()
+    .trim()
+    .replace(/\b\d+(?:\.\d+)?\s*(mg|mcg|g|ml|iu|%)\b/g, "")
+    .replace(/[^a-z0-9]/g, "");
+
   const routineTimeOptions = [
     { id: "wake", label: t("Wake Up", "الاستيقاظ"), time: dailyRoutine?.wake },
     { id: "breakfast", label: t("Breakfast", "الإفطار"), time: dailyRoutine?.breakfast },
@@ -220,6 +706,7 @@ const Addmedication = () => {
   const [duplicateWarning, setDuplicateWarning] = useState(null);
 
   const [duplicateConfirmed, setDuplicateConfirmed] = useState(false);
+  const [existingMedicationNames, setExistingMedicationNames] = useState([]);
   const [topicalDosage, setTopicalDosage] = useState("");
 
   const [frequency, setFrequency] =
@@ -258,14 +745,74 @@ const Addmedication = () => {
     );
 
   const [endDate, setEndDate] = useState("");
+  const [treatmentDays, setTreatmentDays] = useState("");
 
-  const [instructions, setInstructions] =
-    useState("");
+  const [instructions, setInstructions] = useState("");
+
+
+useEffect(() => {
+  if (!treatmentDays || !startDate) return;
+
+  const days = Number(treatmentDays);
+
+  if (
+    !Number.isInteger(days) ||
+    days < 1 ||
+    days > 365
+  ) {
+    setEndDate("");
+    return;
+  }
+
+  const date = new Date(`${startDate}T00:00:00Z`);
+
+  if (Number.isNaN(date.getTime())) return;
+
+  // The start date is Day 1.
+  date.setUTCDate(date.getUTCDate() + days - 1);
+
+  setEndDate(date.toISOString().slice(0, 10));
+}, [treatmentDays, startDate]);
+
 
   const [
     prescriptionFile,
     setPrescriptionFile,
   ] = useState(null);
+
+  const [ocrLoading, setOcrLoading] = useState(false);
+const [ocrText, setOcrText] = useState("");
+const [ocrMedications, setOcrMedications] = useState([]);
+const [ocrError, setOcrError] = useState("");
+
+const [prescriptionReviewed, setPrescriptionReviewed] =
+  useState(false);
+
+const [ocrApplied, setOcrApplied] = useState(false);
+
+useEffect(() => {
+  setPrescriptionReviewed(false);
+}, [
+  prescriptionFile,
+  medicationSearch,
+  selectedMedication,
+  medicationForm,
+  dosageAmount,
+  dosageUnit,
+  topicalDosage,
+  frequency,
+  customInterval,
+  customUnit,
+  weeklyDay,
+  timing,
+  timingOffsetHours,
+  timingOffsetMinutes,
+  reminderTimes,
+  startDate,
+  endDate,
+  treatmentDays,
+  instructions,
+]);
 
   const [message, setMessage] =
     useState("");
@@ -281,6 +828,69 @@ const Addmedication = () => {
     setShowUploadHelp,
   ] = useState(false);
 
+  const enteredMedicationName =
+  selectedMedication?.name || medicationSearch;
+
+const earlyDuplicateName = existingMedicationNames.find(
+  (medication) =>
+    enteredMedicationName.trim() &&
+    normalizeDuplicateName(medication.medicationName) ===
+      normalizeDuplicateName(enteredMedicationName)
+);
+
+const earlySimilarMatches = !earlyDuplicateName &&
+  normalizeSimilarName(enteredMedicationName).length >= 5
+    ? existingMedicationNames.filter((medication) => {
+        const existingName = normalizeSimilarName(
+          medication.medicationName
+        );
+        const enteredName = normalizeSimilarName(
+          enteredMedicationName
+        );
+
+        if (existingName.length < 5) return false;
+
+        const distance = medicationNameDistance(
+          existingName,
+          enteredName
+        );
+
+        const maximumDistance = Math.max(
+          2,
+          Math.floor(
+            Math.max(existingName.length, enteredName.length) * 0.3
+          )
+        );
+
+        return distance <= maximumDistance;
+      })
+    : [];
+
+const selectedIngredients = [
+  selectedMedication?.activeIngredient1,
+  selectedMedication?.activeIngredient2,
+]
+  .map(normalizeIngredient)
+  .filter(Boolean);
+
+const earlyIngredientMatches =
+  selectedMedication && !earlyDuplicateName
+    ? existingMedicationNames
+        .map((medication) => ({
+          medicationName: medication.medicationName,
+          sharedIngredients: [
+            medication.activeIngredient1,
+            medication.activeIngredient2,
+          ]
+            .map(normalizeIngredient)
+            .filter(
+              (ingredient) =>
+                ingredient && selectedIngredients.includes(ingredient)
+            ),
+        }))
+        .filter((medication) => medication.sharedIngredients.length > 0)
+    : [];
+
   const allowedFileTypes = [
     "application/pdf",
     "image/jpeg",
@@ -291,6 +901,8 @@ const Addmedication = () => {
     const file = event.target.files?.[0];
 
     setMessage("");
+    setOcrText("");
+setOcrError("");
 
     if (!file) {
       setPrescriptionFile(null);
@@ -326,6 +938,223 @@ const Addmedication = () => {
 
     setPrescriptionFile(file);
   };
+
+  
+
+const handleReadPrescription = async () => {
+  if (!prescriptionFile || ocrLoading) return;
+
+  setOcrText("");
+  setOcrError("");
+
+  // Tesseract.js reads images, not PDF documents.
+  if (!["image/jpeg", "image/png"].includes(prescriptionFile.type)) {
+    setOcrError(
+      t(
+        "Please choose a JPG or PNG image for text recognition. PDF reading is not available yet.",
+        "يرجى اختيار صورة JPG أو PNG للتعرف على النص. قراءة ملفات PDF غير متاحة بعد."
+      )
+    );
+    return;
+  }
+
+  setOcrLoading(true);
+  let worker = null;
+
+  try {
+    worker = await createWorker("eng");
+
+  const result = await worker.recognize(
+  prescriptionFile,
+  {},
+  { text: true, tsv: true }
+);
+    const extractedText = result.data.text?.trim() || "";
+console.log("OCR EXTRACTED TEXT:", extractedText);
+    if (!extractedText) {
+      setOcrError(
+        t(
+          "No readable text was found. Try a clearer prescription image.",
+          "لم يتم العثور على نص واضح. جرّب صورة أوضح للوصفة الطبية."
+        )
+      );
+      return;
+    }
+
+    
+setOcrText(extractedText);
+
+
+try {
+  const mlResponse = await axios.post(
+    "http://localhost:3002/ml/classify-prescription",
+    {
+      text: extractedText,
+    }
+  );
+
+
+mlResponse.data.predictions.forEach((item) => {
+  console.log(
+    "ML RESULT:",
+    item.labels.join(", "),
+    "|",
+    item.text
+  );
+});
+
+} catch (mlError) {
+  console.error(
+    "ML classification error:",
+    mlError
+  );
+}
+
+
+
+
+
+
+// Extract structured medication information.
+const parsedMedications = parsePrescription(
+  extractedText,
+  medicationOptions
+);
+
+// Calculate suggested start and end dates
+// when a duration is recognized.
+
+const medicationsWithDates = parsedMedications.map(
+  (medication) => {
+    // For a single medication, use the full OCR text
+    // so instructions are not lost during parsing.
+    const sourceText =
+      parsedMedications.length === 1
+        ? extractedText
+        : medication.sourceText || "";
+
+    const cleanText = sourceText
+      .replace(/\s+/g, " ")
+      .trim();
+
+    // Recognize PRN even when OCR reads "if" as "jf".
+ const frequency = medication.frequency || "";
+
+    // Don't guess between "With Meal" and "After Meal".
+    const foodInstruction =
+      /\bwith\s+or\s+after\s+foo(?:d)?\b/i.test(cleanText)
+        ? "With or after food"
+        : "";
+
+        const detectedDuration = extractDuration(
+  medication.sourceText || extractedText
+);
+
+    return {
+      ...medication,
+      frequency,
+      sourceText: cleanText,
+      instructions: foodInstruction,
+      startDate: "",
+      endDate: "",
+      startDateAssumed: false,
+      duration: detectedDuration,
+    };
+  }
+);
+
+console.log("PARSED OCR MEDICATIONS:", medicationsWithDates);
+
+
+
+setOcrMedications(medicationsWithDates);
+
+const matchedMedications = medicationsWithDates.filter(
+  (medication) => medication.matchedMedication
+);
+
+if (
+  medicationsWithDates.length === 1 &&
+  medicationsWithDates[0].medicationName
+) {
+  applyOcrMedication(medicationsWithDates[0]);
+} else if (matchedMedications.length > 1) {
+  setMessageType("info");
+  setMessage(
+    t(
+      "Multiple medications were detected. Please select the correct medication from the possible matches below.",
+      "تم اكتشاف أكثر من دواء. يرجى اختيار الدواء الصحيح من النتائج المحتملة بالأسفل."
+    )
+  );
+} else {
+  setMessageType("warning");
+  setMessage(
+    t(
+      "The prescription text was extracted, but the medication could not be identified reliably. Please enter the details manually.",
+      "تم استخراج نص الوصفة، لكن تعذر تحديد الدواء بشكل موثوق. يرجى إدخال البيانات يدويًا."
+    )
+  );
+}
+
+
+  } catch (error) {
+    console.error("Prescription OCR error:", error);
+
+    setOcrError(
+      t(
+        "Unable to read the prescription image.",
+        "تعذرت قراءة صورة الوصفة الطبية."
+      )
+    );
+  } finally {
+    if (worker) {
+      await worker.terminate().catch(console.error);
+    }
+    setOcrLoading(false);
+  }
+};
+
+
+const normalizeOcrText = (value) =>
+  String(value || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+const ocrMedicationMatches = (() => {
+  if (!ocrText.trim()) return [];
+
+  const lines = ocrText
+    .split(/\r?\n/)
+    .map(normalizeOcrText)
+    .filter(Boolean);
+
+  const matches = medicationOptions
+    .map((medication) => {
+      const name = normalizeOcrText(
+        getMedicationDisplayName(medication)
+      );
+
+      if (name.length < 4) return null;
+
+      const matched = lines.some((line) =>
+        ` ${line} `.includes(` ${name} `)
+      );
+
+      if (!matched) return null;
+
+      return {
+        ...medication,
+        matchLength: name.length,
+      };
+    })
+    .filter(Boolean)
+    .sort((a, b) => b.matchLength - a.matchLength);
+
+  return matches.slice(0, 5);
+})();
+
 
   const getFinalFrequency = () => {
     if (frequency === "Other") {
@@ -646,6 +1475,227 @@ const Addmedication = () => {
     );
   };
 
+
+const updateOcrField = (index, field, value) => {
+  setOcrMedications((previous) =>
+    previous.map((medication, i) =>
+      i === index
+        ? { ...medication, [field]: value }
+        : medication
+    )
+  );
+};
+
+const applyOcrMedication = (medication) => {
+
+  setPrescriptionReviewed(false);
+setOcrApplied(true);
+  const matched = medication.matchedMedication || null;
+
+  const name = String(medication.medicationName || "").trim();
+
+  if (!name) {
+    setMessageType("danger");
+    setMessage(
+      t(
+        "Please confirm the medication name first.",
+        "يرجى التأكد من اسم الدواء أولًا."
+      )
+    );
+    return;
+  }
+
+  // Only use a catalog match when its name has not changed.
+  const validMatch =
+    matched &&
+    matched.name.toLowerCase() === name.toLowerCase()
+      ? matched
+      : null;
+
+  setMedicationSearch(name);
+  setSelectedMedication(validMatch);
+  setIsManualEntry(!validMatch);
+setShowMedicationSuggestions(false);
+
+  const form = medicationDosageUnits[medication.medicationForm]
+    ? medication.medicationForm
+    : "";
+
+  setMedicationForm(form);
+  setDosageAmount(String(medication.dosageAmount || ""));
+
+  const unit = String(medication.dosageUnit || "").toLowerCase();
+
+  setDosageUnit(
+    form && medicationDosageUnits[form].includes(unit)
+      ? unit
+      : medicationDosageUnits[form]?.[0] || ""
+  );
+
+const extractedFrequency = String(
+  medication.frequency || ""
+).trim();
+
+const standardFrequencies = [
+  "Once daily",
+  "Twice daily",
+  "Three times daily",
+  "Every 6 hours",
+  "Every 8 hours",
+  "Every 12 hours",
+  "Weekly",
+  "As needed",
+];
+
+const customMatch = extractedFrequency.match(
+  /^Every (\d+) (hours?|days?|weeks?)$/i
+);
+
+let selectedFrequency = "";
+let extractedInterval = "";
+let extractedUnit = "Hours";
+
+if (standardFrequencies.includes(extractedFrequency)) {
+  selectedFrequency = extractedFrequency;
+} else if (customMatch) {
+  const interval = Number(customMatch[1]);
+  const unit = customMatch[2].toLowerCase();
+
+  extractedUnit = unit.startsWith("hour")
+    ? "Hours"
+    : unit.startsWith("day")
+      ? "Days"
+      : "Weeks";
+
+  if (
+    Number.isSafeInteger(interval) &&
+    interval > 0 &&
+    (extractedUnit !== "Hours" || 24 % interval === 0)
+  ) {
+    selectedFrequency = "Other";
+    extractedInterval = String(interval);
+  }
+}
+
+setFrequency(selectedFrequency);
+setCustomInterval(extractedInterval);
+setCustomUnit(extractedUnit);
+setCustomFrequency("");
+
+  setWeeklyDay(
+    String(medication.weeklyDays || "")
+      .split(",")
+      .map((day) => day.trim())
+      .filter((day) =>
+        [
+          "Sunday", "Monday", "Tuesday", "Wednesday",
+          "Thursday", "Friday", "Saturday",
+        ].includes(day)
+      )
+  );
+
+const recognizedInstructions = String(
+  medication.instructions || ""
+);
+
+const suggestedTiming =
+  /with\s+or\s+after\s+foo(?:d)?/i.test(recognizedInstructions)
+    ? "With Meal"
+    : medication.timing || "";
+
+setTiming(suggestedTiming);
+  setTimingOffsetHours(
+    String(medication.timingOffsetHours || "")
+  );
+  setTimingOffsetMinutes(
+    String(medication.timingOffsetMinutes || "")
+  );
+
+  const times = Array.isArray(medication.reminderTimes)
+    ? medication.reminderTimes
+    : String(medication.reminderTimes || "")
+        .split(",")
+        .map((time) => time.trim())
+        .filter(Boolean);
+
+  const validTimes = times.filter((time) =>
+    /^([01]\d|2[0-3]):[0-5]\d$/.test(time)
+  );
+
+const requiredCount =
+  selectedFrequency === "Other"
+    ? extractedUnit === "Hours"
+      ? 24 / Number(extractedInterval)
+      : 1
+    : getRequiredTimeCount(selectedFrequency);
+
+  length: Math.max(requiredCount, validTimes.length)
+
+ if (selectedFrequency === "As needed") {
+  setReminderTimes([]);
+} else {
+  setReminderTimes(
+    Array.from(
+      { length: requiredCount },
+      (_, index) => validTimes[index] || ""
+    )
+  );
+}
+const dates = null;
+
+setStartDate(
+  medication.startDate || dates?.startDate || today
+);
+
+const durationMatch = String(
+  medication.duration || ""
+).match(/^(\d+)\s+days$/i);
+
+setTreatmentDays(
+  durationMatch ? durationMatch[1] : ""
+);
+  setEndDate(
+    medication.endDate || dates?.endDate || ""
+  );
+
+ const prescriptionText = String(
+  medication.sourceText || ""
+);
+
+const foodInstruction =
+  /\bto\s+be\s+taken\s+with\s+or\s+after\s+foo(?:d)?\b/i.test(
+    prescriptionText
+  ) ||
+  /\bwith\s+or\s+after\s+foo(?:d)?\b/i.test(
+    prescriptionText
+  )
+    ? "To be taken with or after food"
+    : "";
+
+setInstructions(foodInstruction);
+  setTopicalDosage(medication.topicalDosage || "");
+
+  setSelectedRoutineActivities([]);
+  setShowRoutineTimeSelector(false);
+
+  setDuplicateWarning(null);
+  setDuplicateConfirmed(false);
+
+  setMessageType("info");
+  setMessage(
+    t(
+      "Prescription details have been applied. Review all fields, especially dosage, reminder times, and dates, before saving.",
+      "تم تعبئة بيانات الوصفة. يرجى مراجعة جميع الحقول، خاصة الجرعة وأوقات التذكير والتواريخ، قبل الحفظ."
+    )
+  );
+
+  document.getElementById("medicationName")?.scrollIntoView({
+    behavior: "smooth",
+    block: "center",
+  });
+};
+
+
   const clearForm = () => {
     setMedicationSearch("");
 
@@ -666,15 +1716,20 @@ const Addmedication = () => {
     setWeeklyDay([]);
     setReminderTimes([]);
     setSelectedRoutineActivities([]);
-
+setPrescriptionReviewed(false);
+setOcrApplied(false);
     setStartDate(
       new Date()
         .toISOString()
         .split("T")[0]
     );
     setEndDate("");
+    setTreatmentDays("");
     setInstructions("");
     setPrescriptionFile(null);
+    setOcrText("");
+setOcrError("");
+setOcrMedications([]);
     setShowUploadHelp(false);
 
     const fileInput =
@@ -799,6 +1854,17 @@ const Addmedication = () => {
   const totalUnitsNeeded = getTotalUnitsNeeded();
 
   const saveMedication = async (confirmDuplicate = false) => {
+
+    if ((prescriptionFile || ocrApplied) && !prescriptionReviewed) {
+  setMessageType("warning");
+
+  setMessage(t(
+    "Please review and confirm your prescription details before saving.",
+    "يرجى مراجعة بيانات الوصفة الطبية وتأكيدها قبل الحفظ."
+  ));
+
+  return;
+}
     if (!isManualEntry && !selectedMedication) {
       setMessage(
         t(
@@ -1563,6 +2629,78 @@ const Addmedication = () => {
                 />
 
 
+{earlyDuplicateName && (
+  <Alert color="danger" className="mt-2">
+    <strong>
+      {t("Medication Already Added", "الدواء مسجل مسبقًا")}
+    </strong>
+    <div className="mt-1">
+      {t(
+        "This medication is already in your list:",
+        "هذا الدواء موجود مسبقًا في قائمتك:"
+      )}{" "}
+      <strong>{earlyDuplicateName.medicationName}</strong>
+    </div>
+    <div className="mt-1">
+      {t(
+        "Please review or edit the existing medication.",
+        "يرجى مراجعة الدواء المسجل أو تعديله."
+      )}
+    </div>
+  </Alert>
+)}
+
+{earlySimilarMatches.length > 0 && (
+  <Alert color="warning" className="mt-2">
+    <strong>
+      {t("Similar Medication Found", "تم العثور على دواء مشابه")}
+    </strong>
+    <div className="mt-1">
+      {earlySimilarMatches
+        .slice(0, 5)
+        .map((medication) => medication.medicationName)
+        .join(", ")}
+    </div>
+    <small>
+      {t(
+        "These names may refer to related or different medicines. Verify before continuing.",
+        "قد تشير هذه الأسماء إلى أدوية مرتبطة أو مختلفة. يرجى التحقق قبل المتابعة."
+      )}
+    </small>
+  </Alert>
+)}
+
+{earlyIngredientMatches.length > 0 && (
+  <Alert color="warning" className="mt-2">
+    <strong>
+      {t(
+        "Shared Active Ingredient",
+        "وجود مادة فعالة مشتركة"
+      )}
+    </strong>
+
+    {earlyIngredientMatches.slice(0, 5).map((medication, index) => (
+      <div key={index} className="mt-2">
+        <strong>{medication.medicationName}</strong>
+        <div>
+          {t("Shared ingredient:", "المادة الفعالة المشتركة:")}{" "}
+          {medication.sharedIngredients.join(", ")}
+        </div>
+      </div>
+    ))}
+
+    <small className="d-block mt-2">
+      {t(
+        "Please check with your doctor or pharmacist before taking medicines with overlapping ingredients.",
+        "يرجى مراجعة الطبيب أو الصيدلي قبل تناول أدوية تحتوي على مواد فعالة مشتركة."
+      )}
+    </small>
+  </Alert>
+)}
+
+
+
+
                 {showMedicationSuggestions && (() => {
                   const normalizeMedicationSearch = (value) =>
                     String(value || "")
@@ -1908,7 +3046,7 @@ const Addmedication = () => {
 
               <FormGroup>
                 <Label for="frequency">
-                  {t("Frequency", "التكرار")}{" "}
+                  {t("Frequency", "عدد مرات تناول الدواء")}{" "}
                   <span
                     style={{
                       color: "#dc3545",
@@ -1949,7 +3087,7 @@ const Addmedication = () => {
                 >
 
                   <option value="">
-                    {t("Select frequency", "اختر التكرار")}
+                    {t("Select frequency", "حدد عدد مرات تناول الدواء")}
                   </option>
 
                   <option value="Once daily">
@@ -2037,9 +3175,85 @@ const Addmedication = () => {
               )}
               {frequency === "Other" && (
                 <>
+
+<FormGroup>
+  <Label for="typedFrequency">
+    {t("Enter Custom Frequency", "حدد معدل تناول الدواء")}
+  </Label>
+
+  <Input
+    id="typedFrequency"
+    type="text"
+    placeholder={t("e.g. Every 4 hours", "مثال: كل 4 ساعات")}
+    value={customFrequency}
+    onChange={(event) =>
+      setCustomFrequency(event.target.value)
+    }
+  />
+
+  <Button
+    type="button"
+    color="primary"
+    outline
+    size="sm"
+    className="mt-2"
+    onClick={() => {
+      const text = customFrequency.trim().replace(
+        /[٠-٩]/g,
+        (digit) => String("٠١٢٣٤٥٦٧٨٩".indexOf(digit))
+      );
+
+      const match = text.match(
+        /^(?:every|كل)\s+(\d+)\s*(hours?|hrs?|days?|weeks?|ساعة|ساعات|يوم|أيام|أسبوع|أسابيع)$/i
+      );
+
+      if (!match) {
+        setMessageType("warning");
+        setMessage(t(
+  "Please enter a valid frequency, such as Every 4 hours.",
+  "يرجى تحديد معدل تناول الدواء بشكل صحيح، مثل كل 4 ساعات."
+));
+        return;
+      }
+
+      const interval = Number(match[1]);
+      const unitText = match[2].toLowerCase();
+
+      const unit = /^(h|سا)/.test(unitText)
+        ? "Hours"
+        : /^(d|يوم|أيام)/.test(unitText)
+          ? "Days"
+          : "Weeks";
+
+      if (
+        !Number.isSafeInteger(interval) ||
+        interval < 1 ||
+        (unit === "Hours" && 24 % interval !== 0)
+      ) {
+        setMessageType("warning");
+        setMessage(t(
+  "This frequency is not supported. Please review your prescription.",
+  "لا يدعم النظام هذا الجدول الزمني. يرجى مراجعة الوصفة الطبية."
+));
+        return;
+      }
+
+      setCustomInterval(String(interval));
+      setCustomUnit(unit);
+      setSelectedRoutineActivities([]);
+      setReminderTimes(
+        Array(unit === "Hours" ? 24 / interval : 1).fill("")
+      );
+      setMessage("");
+    }}
+  >
+    {t("Apply Frequency", "تأكيد")}
+  </Button>
+</FormGroup>
+
                   <FormGroup>
                     <Label for="customInterval">
-                      {t("Repeat Every", "التكرار كل")}{" "}
+                      {t("Repeat Every", "تناول الدواء كل")}{" "}
                       <span className="text-danger">*</span>
                     </Label>
 
@@ -2059,7 +3273,7 @@ const Addmedication = () => {
 
                   <FormGroup>
                     <Label for="customUnit">
-                      {t("Time Unit", "وحدة الوقت")}{" "}
+                      {t("Time Unit", "وحدة الزمن")}{" "}
                       <span className="text-danger">*</span>
                     </Label>
 
@@ -2120,15 +3334,17 @@ const Addmedication = () => {
                   }}
                 >
 
-                  <option value="Before Meal">
-                    {t("Before Meals (Multiple Doses)", "قبل الوجبات (جرعات متعددة)")}
-                  </option>
-                  <option value="With Meal">
-                    {t("With Meals (Multiple Doses)", "مع الوجبات (جرعات متعددة)")}
-                  </option>
-                  <option value="After Meal">
-                    {t("After Meals (Multiple Doses)", "بعد الوجبات (جرعات متعددة)")}
-                  </option>
+                 <option value="Before Meal">
+  {t("Before Food", "قبل الأكل")}
+</option>
+
+<option value="With Meal">
+  {t("With Food", "مع الأكل")}
+</option>
+
+<option value="After Meal">
+  {t("After Food", "بعد الأكل")}
+</option>
 
                   <option value="Before Breakfast">
                     {t("Before Breakfast", "قبل الإفطار")}
@@ -2297,6 +3513,38 @@ const Addmedication = () => {
                   }}
                 />
               </FormGroup>
+
+
+
+<FormGroup>
+  <Label for="treatmentDays">
+    {t("Treatment Duration (Days)", "مدة العلاج (بالأيام)")}
+  </Label>
+
+  <Input
+    id="treatmentDays"
+    type="number"
+    min="1"
+    max="365"
+    step="1"
+    placeholder={t(
+      "Confirm the number of days",
+      "أكد عدد أيام العلاج"
+    )}
+    value={treatmentDays}
+    onChange={(event) =>
+      setTreatmentDays(event.target.value)
+    }
+  />
+
+  <small className="text-muted">
+    {t(
+      "Confirm the duration from your prescription.",
+      "تأكد من مدة العلاج المكتوبة في الوصفة."
+    )}
+  </small>
+</FormGroup>
+
 
               <FormGroup>
                 <Label for="endDate">
@@ -2773,11 +4021,258 @@ const Addmedication = () => {
                         color: "#198754",
                       }}
                     >
-                      {t("Ready to upload", "جاهز للرفع")}
-                    </small>
-                  </div>
-                </div>
-              )}
+                    {t("Ready to upload", "جاهز للرفع")}
+</small>
+</div>
+
+<Button
+  type="button"
+  color="link"
+  className="text-danger p-1"
+  disabled={ocrLoading || isSaving}
+  title={t("Remove prescription", "إزالة الوصفة الطبية")}
+  aria-label={t("Remove prescription", "إزالة الوصفة الطبية")}
+  style={{
+    marginLeft: "auto",
+    flexShrink: 0,
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+    boxShadow: "none",
+  }}
+  onClick={() => {
+    setPrescriptionFile(null);
+    setOcrText("");
+    setOcrError("");
+    setOcrMedications([]);
+    setPrescriptionReviewed(false);
+    setShowUploadHelp(false);
+
+    const fileInput =
+      document.getElementById("prescriptionFile");
+
+    if (fileInput) {
+      fileInput.value = "";
+    }
+
+    setMessageType("info");
+    setMessage(
+      ocrApplied
+        ? t(
+            "Prescription removed. Previously extracted medication details remain in the form. Please review them before saving.",
+            "تمت إزالة الوصفة الطبية. لا تزال بيانات الدواء المستخرجة موجودة في النموذج، يرجى مراجعتها قبل الحفظ."
+          )
+        : t(
+            "Prescription removed.",
+            "تمت إزالة الوصفة الطبية."
+          )
+    );
+  }}
+>
+ <FiTrash2 size={19} />
+</Button>
+
+</div>
+)}
+
+
+{prescriptionFile && (
+  <div className="mb-4">
+    <Button
+      type="button"
+      color="info"
+      outline
+      className="w-100 mb-3"
+      disabled={ocrLoading || isSaving}
+      onClick={handleReadPrescription}
+    >
+      {ocrLoading
+        ? t(
+            "Reading Prescription...",
+            "جارٍ قراءة الوصفة الطبية..."
+          )
+        : t(
+            "Read Prescription with OCR",
+            "قراءة الوصفة باستخدام OCR"
+          )}
+    </Button>
+
+    {ocrError && (
+      <Alert color="warning">
+        {ocrError}
+      </Alert>
+    )}
+
+    {ocrText && (
+      <div
+        className="rounded p-3"
+        style={{
+          background: "#F0F6FF",
+          color: "#203A60",
+          border: "1px solid #BDD8F5",
+        }}
+      >
+        <h6 className="fw-bold">
+          {t(
+            "Recognized Prescription Text",
+            "النص المستخرج من الوصفة الطبية"
+          )}
+        </h6>
+
+        <pre
+          style={{
+            whiteSpace: "pre-wrap",
+            overflowWrap: "anywhere",
+            fontFamily: "inherit",
+            fontSize: "14px",
+            marginBottom: "10px",
+          }}
+        >
+          {ocrText}
+        </pre>
+
+        <small>
+          {t(
+            "Text recognition may contain errors. Do not rely on it to determine your dosage. Verify the prescription with your doctor or pharmacist.",
+            "قد يحتوي النص المستخرج على أخطاء. لا تعتمد عليه لتحديد الجرعة، وتأكد من الوصفة مع الطبيب أو الصيدلي."
+          )}
+        </small>
+
+<div className="mt-3">
+  <h6 className="fw-bold">
+    {t(
+      "Possible Medication Matches",
+      "الأدوية المحتمل مطابقتها"
+    )}
+  </h6>
+
+  {ocrMedicationMatches.length === 0 ? (
+    <p className="small mb-0">
+      {t(
+        "No exact medication match was found. Please search for the medicine manually.",
+        "لم يتم العثور على دواء مطابق بدقة. يرجى البحث عن الدواء يدويًا."
+      )}
+    </p>
+  ) : (
+    <div className="d-flex flex-column gap-2">
+      {ocrMedicationMatches.map((medication) => (
+        <Button
+          key={medication.id}
+          type="button"
+          color="primary"
+          outline
+          className="text-start"
+          onClick={() => {
+            setSelectedMedication(medication);
+            setMedicationSearch(medication.name);
+            setIsManualEntry(false);
+            setShowMedicationSuggestions(false);
+
+            // Suggest the form without guessing the dose.
+            const form = String(
+              medication.form || ""
+            ).toLowerCase();
+
+            const name = String(
+              medication.name || ""
+            ).toLowerCase();
+
+            let detectedForm = "Other";
+
+            if (
+              name.includes("ophthalmic") ||
+              form.includes("ophthalmic") ||
+              form.includes("eye drop")
+            ) {
+              detectedForm = "Eye Drops";
+            } else if (
+              name.includes("otic") ||
+              form.includes("otic") ||
+              form.includes("ear drop")
+            ) {
+              detectedForm = "Ear Drops";
+            } else if (form.includes("tablet")) {
+              detectedForm = "Tablet";
+            } else if (form.includes("capsule")) {
+              detectedForm = "Capsule";
+            } else if (form.includes("injection")) {
+              detectedForm = "Injection";
+            } else if (
+              form.includes("cream") ||
+              form.includes("ointment")
+            ) {
+              detectedForm = "Cream/Ointment";
+            } else if (form.includes("inhaler")) {
+              detectedForm = "Inhaler";
+            } else if (
+              form.includes("syrup") ||
+              form.includes("oral liquid")
+            ) {
+              detectedForm = "Liquid/Syrup";
+            } else if (form.includes("patch")) {
+              detectedForm = "Patch";
+            } else if (form.includes("suppository")) {
+              detectedForm = "Suppository";
+            }
+
+            setMedicationForm(detectedForm);
+            setDosageUnit(
+              medicationDosageUnits[detectedForm]?.[0] || ""
+            );
+
+            // Dosage and scheduling must be confirmed manually.
+            setDosageAmount("");
+            setDuplicateWarning(null);
+            setDuplicateConfirmed(false);
+
+            setMessageType("info");
+            setMessage(
+              t(
+                "Medication selected from the OCR matches. Verify its strength and complete the dosage and schedule manually.",
+                "تم اختيار الدواء من نتائج OCR. يرجى التحقق من التركيز وإدخال الجرعة والجدول يدويًا."
+              )
+            );
+          }}
+        >
+          <div className="fw-semibold">
+            {getMedicationDisplayName(medication)}
+          </div>
+
+          <small>
+            {t("Strength:", "التركيز:")}{" "}
+            {medication.strength || "—"}
+          </small>
+        </Button>
+      ))}
+    </div>
+  )}
+</div>
+
+      </div>
+    )}
+  </div>
+)}
+
+
+{(prescriptionFile || ocrApplied) && (
+  <FormGroup check className="mb-3">
+    <Input
+      id="prescriptionReviewed"
+      type="checkbox"
+      checked={prescriptionReviewed}
+      onChange={(event) =>
+        setPrescriptionReviewed(event.target.checked)
+      }
+    />
+
+    <Label check for="prescriptionReviewed">
+      {t(
+        "I have reviewed the medication details and confirmed that they match my prescription.",
+        "أؤكد أنني راجعت بيانات الدواء وتأكدت من مطابقتها للوصفة الطبية."
+      )}
+    </Label>
+  </FormGroup>
+)}
 
               <Button
                 color="primary"

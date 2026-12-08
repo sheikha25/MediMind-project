@@ -1358,3 +1358,23 @@ body .dashboard-page.admin-home-page.admin-home-dark .dashboard-table th {
   background: #293a55 !important;
   color: #f1f5f9 !important;
 }
+
+/* Achievement Preferences — Light Mode */
+.achievement-settings-card {
+  background-color: #ffffff;
+  color: #253650;
+  border: 1px solid #dce6f2;
+}
+
+/* Achievement Preferences — Dark Mode */
+body.dark-theme .achievement-settings-card,
+body.dark-mode .achievement-settings-card {
+  background-color: #17283b !important;
+  color: #f1f5f9 !important;
+  border-color: #354b62 !important;
+}
+
+body.dark-theme .achievement-settings-card small,
+body.dark-mode .achievement-settings-card small {
+  color: #cbd5e1 !important;
+}

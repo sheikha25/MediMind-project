@@ -11,7 +11,99 @@ import { RegisterValidation } from "../validations/RegisterValidation";
 import {addUser,clearUserMessage,} from "../features/UserSlice";
 import Footer from "./Footer";
 
+
+// Same simple English/Arabic approach used across MediMind: no i18n library.
+const translations = {
+  en: {
+    goBack: "Go Back", registration: "Patient Registration",
+    subtitle: "Begin your journey to better medication adherence.",
+    fullName: "Full Name", enterName: "Enter Full Name",
+    email: "Email", enterEmail: "Enter Email",
+    phone: "Phone Number", enterPhone: "Enter Phone Number",
+    medicalCondition: "Medical Condition", selectCondition: "Select Condition",
+    diabetes: "Diabetes", hypertension: "Hypertension", asthma: "Asthma",
+    heartDisease: "Heart Disease", other: "Other", enterCondition: "Enter Medical Condition",
+    addCondition: "Add Condition", addedConditions: "Added Conditions",
+    selectOrEnter: "Please select or enter a condition",
+    duplicate: "Condition already added",
+    atLeastOne: "Please select or add at least one medical condition",
+    remove: "Remove", password: "Password", enterPassword: "Enter Password",
+    confirmPassword: "Confirm Password", showPassword: "Show password",
+    hidePassword: "Hide password", showConfirm: "Show confirm password",
+    hideConfirm: "Hide confirm password", create: "Create Account",
+    already: "Already have an account?", login: "Login",
+  },
+  ar: {
+    goBack: "رجوع", registration: "تسجيل المريض",
+    subtitle: "ابدأ رحلتك نحو الالتزام الأفضل بمواعيد أدويتك.",
+    fullName: "الاسم الكامل", enterName: "أدخل الاسم الكامل",
+    email: "البريد الإلكتروني", enterEmail: "أدخل البريد الإلكتروني",
+    phone: "رقم الهاتف", enterPhone: "أدخل رقم الهاتف",
+    medicalCondition: "الحالة الصحية", selectCondition: "اختر الحالة الصحية",
+    diabetes: "السكري", hypertension: "ارتفاع ضغط الدم", asthma: "الربو",
+    heartDisease: "أمراض القلب", other: "أخرى", enterCondition: "أدخل الحالة الصحية",
+    addCondition: "إضافة الحالة", addedConditions: "الحالات المضافة",
+    selectOrEnter: "يرجى اختيار حالة صحية أو إدخالها",
+    duplicate: "تمت إضافة هذه الحالة مسبقًا",
+    atLeastOne: "يرجى اختيار أو إضافة حالة صحية واحدة على الأقل",
+    remove: "إزالة", password: "كلمة المرور", enterPassword: "أدخل كلمة المرور",
+    confirmPassword: "تأكيد كلمة المرور", showPassword: "إظهار كلمة المرور",
+    hidePassword: "إخفاء كلمة المرور", showConfirm: "إظهار تأكيد كلمة المرور",
+    hideConfirm: "إخفاء تأكيد كلمة المرور", create: "إنشاء حساب",
+    already: "لديك حساب بالفعل؟", login: "تسجيل الدخول",
+  },
+};
+
+const conditionLabels = {
+  Diabetes: "diabetes", Hypertension: "hypertension", Asthma: "asthma",
+  "Heart Disease": "heartDisease", Other: "other",
+};
+
 const PatientRegister = () => {
+  const [language, setLanguage] = useState(() =>
+    localStorage.getItem("language") === "ar" ? "ar" : "en"
+  );
+  const isArabic = language === "ar";
+  const t = (key) => translations[language][key] || key;
+
+  // Sync with other parts of the app if the selected language changes elsewhere.
+  useEffect(() => {
+    const syncLanguage = () => {
+      setLanguage(localStorage.getItem("language") === "ar" ? "ar" : "en");
+    };
+    window.addEventListener("storage", syncLanguage);
+    window.addEventListener("languageChanged", syncLanguage);
+    return () => {
+      window.removeEventListener("storage", syncLanguage);
+      window.removeEventListener("languageChanged", syncLanguage);
+    };
+  }, []);
+
+  const displayCondition = (condition) =>
+    conditionLabels[condition] ? t(conditionLabels[condition]) : condition;
+
+  // Display commonly used yup validation messages in Arabic without changing the schema.
+  const displayError = (error) => {
+    const raw = error?.message;
+    if (!raw || !isArabic) return raw;
+    const translated = {
+      "Full Name is required": "الاسم الكامل مطلوب",
+      "Name is required": "الاسم مطلوب",
+      "Email is required": "البريد الإلكتروني مطلوب",
+      "Invalid email": "البريد الإلكتروني غير صالح",
+      "Please enter a valid email": "يرجى إدخال بريد إلكتروني صحيح",
+      "Phone Number is required": "رقم الهاتف مطلوب",
+      "Password is required": "كلمة المرور مطلوبة",
+      "Confirm Password is required": "تأكيد كلمة المرور مطلوب",
+      "Passwords must match": "كلمتا المرور غير متطابقتين",
+    };
+    if (translated[raw]) return translated[raw];
+    if (/required/i.test(raw)) return "هذا الحقل مطلوب";
+    if (/must match|passwords.*match/i.test(raw)) return "كلمتا المرور غير متطابقتين";
+    if (/valid email|invalid email/i.test(raw)) return "البريد الإلكتروني غير صالح";
+    return raw; // Unrecognized custom validation stays as written in RegisterValidation.
+  };
+
   const dispatch = useDispatch();
   const navigate = useNavigate();
 
@@ -49,7 +141,7 @@ const PatientRegister = () => {
         : selectedCondition;
 
     if (!conditionToAdd) {
-      setConditionMsg("Please select or enter a condition");
+      setConditionMsg("selectOrEnter");
       return;
     }
 
@@ -59,7 +151,7 @@ const PatientRegister = () => {
     );
 
     if (conditionAlreadyExists) {
-      setConditionMsg("Condition already added");
+      setConditionMsg("duplicate");
       return;
     }
 
@@ -103,9 +195,7 @@ const PatientRegister = () => {
     }
 
     if (finalConditions.length === 0) {
-      setConditionMsg(
-        "Please select or add at least one medical condition"
-      );
+      setConditionMsg("atLeastOne");
       return;
     }
 
@@ -150,7 +240,7 @@ const PatientRegister = () => {
   const passwordIconButtonStyle = {
     position: "absolute",
     top: "50%",
-    right: "14px",
+    [isArabic ? "left" : "right"]: "14px",
     transform: "translateY(-50%)",
     border: "none",
     background: "transparent",
@@ -162,23 +252,24 @@ const PatientRegister = () => {
   };
 
   return (
-    <Container fluid>
+    <Container fluid dir={isArabic ? "rtl" : "ltr"} lang={language}>
       <Row className="login-row">
         <Col className="login-col">
           <Card>
             <CardBody>
+              <div className="d-flex justify-content-between align-items-center" style={{ marginBottom: "15px" }}>
               <Button
                 color="light"
                 type="button"
                 style={{
                   border: "1px solid #d1d5db",
-                  marginBottom: "15px",
                   fontWeight: "500",
                 }}
                 onClick={() => navigate("/Splashscreen")}
               >
-                Go Back
+                {t("goBack")}
               </Button>
+              </div>
 
               <div className="patient-register-brand">
   <img
@@ -192,11 +283,11 @@ const PatientRegister = () => {
 </div>
 
               <h2 className="text-center">
-                Patient Registration
+                {t("registration")}
               </h2>
 
               <p className="text-center">
-                Begin your journey to better medication adherence.
+                {t("subtitle")}
               </p>
 
              <form
@@ -204,53 +295,53 @@ const PatientRegister = () => {
   autoComplete="off"
 >
                 <FormGroup>
-                  <Label>Full Name</Label>
+                  <Label>{t("fullName")}</Label>
 
                   <input
                     type="text"
-                    placeholder="Enter Full Name"
+                    placeholder={t("enterName")}
                     className="form-control"
                     {...register("name")}
                   />
 
                   <p style={{ color: "red" }}>
-                    {errors.name?.message}
+                    {displayError(errors.name)}
                   </p>
                 </FormGroup>
 
                 <FormGroup>
-                  <Label>Email</Label>
+                  <Label>{t("email")}</Label>
 
                   <input
                     type="email"
-                    placeholder="Enter Email"
+                    placeholder={t("enterEmail")}
                     className="form-control"
                     autoComplete="new-email"
                     {...register("email")}
                   />
 
                   <p style={{ color: "red" }}>
-                    {errors.email?.message}
+                    {displayError(errors.email)}
                   </p>
                 </FormGroup>
 
                 <FormGroup>
-                  <Label>Phone Number</Label>
+                  <Label>{t("phone")}</Label>
 
                   <input
                     type="text"
-                    placeholder="Enter Phone Number"
+                    placeholder={t("enterPhone")}
                     className="form-control"
                     {...register("phoneNumber")}
                   />
 
                   <p style={{ color: "red" }}>
-                    {errors.phoneNumber?.message}
+                    {displayError(errors.phoneNumber)}
                   </p>
                 </FormGroup>
 
                 <FormGroup>
-                  <Label>Medical Condition</Label>
+                  <Label>{t("medicalCondition")}</Label>
 
                   <select
                     className="form-control mb-2"
@@ -262,34 +353,34 @@ const PatientRegister = () => {
                     }}
                   >
                     <option value="">
-                      Select Condition
+                      {t("selectCondition")}
                     </option>
 
                     <option value="Diabetes">
-                      Diabetes
+                      {t("diabetes")}
                     </option>
 
                     <option value="Hypertension">
-                      Hypertension
+                      {t("hypertension")}
                     </option>
 
                     <option value="Asthma">
-                      Asthma
+                      {t("asthma")}
                     </option>
 
                     <option value="Heart Disease">
-                      Heart Disease
+                      {t("heartDisease")}
                     </option>
 
                     <option value="Other">
-                      Other
+                      {t("other")}
                     </option>
                   </select>
 
                   {selectedCondition === "Other" && (
                     <input
                       type="text"
-                      placeholder="Enter Medical Condition"
+                      placeholder={t("enterCondition")}
                       className="form-control mb-2"
                       value={otherCondition}
                       onChange={(event) => {
@@ -315,7 +406,7 @@ const PatientRegister = () => {
                       size={12}
                       style={{ marginRight: "7px" }}
                     />
-                    Add Condition
+                    {t("addCondition")}
                   </Button>
 
                   {conditionMsg && (
@@ -326,13 +417,13 @@ const PatientRegister = () => {
                         marginBottom: 0,
                       }}
                     >
-                      {conditionMsg}
+                      {t(conditionMsg)}
                     </p>
                   )}
 
                   {conditions.length > 0 && (
                     <div className="mt-3">
-                      <Label>Added Conditions</Label>
+                      <Label>{t("addedConditions")}</Label>
 
                       <div
                         style={{
@@ -357,15 +448,15 @@ const PatientRegister = () => {
                               fontWeight: "500",
                             }}
                           >
-                            <span>{condition}</span>
+                            <span>{displayCondition(condition)}</span>
 
                             <button
                               type="button"
                               onClick={() =>
                                 removeCondition(condition)
                               }
-                              aria-label={`Remove ${condition}`}
-                              title={`Remove ${condition}`}
+                              aria-label={`${t("remove")} ${displayCondition(condition)}`}
+                              title={`${t("remove")} ${displayCondition(condition)}`}
                               style={{
                                 border: "none",
                                 background: "transparent",
@@ -387,15 +478,15 @@ const PatientRegister = () => {
                 </FormGroup>
 
                 <FormGroup>
-                  <Label>Password</Label>
+                  <Label>{t("password")}</Label>
 
                   <div style={{ position: "relative" }}>
                     <input
                       type={showPassword ? "text" : "password"}
-                      placeholder="Enter Password"
+                      placeholder={t("enterPassword")}
                       className="form-control"
                       autoComplete="new-password"
-                      style={{ paddingRight: "45px" }}
+                      style={isArabic ? { paddingLeft: "45px" } : { paddingRight: "45px" }}
                       {...register("password")}
                     />
 
@@ -408,13 +499,13 @@ const PatientRegister = () => {
                       }
                       aria-label={
                         showPassword
-                          ? "Hide password"
-                          : "Show password"
+                          ? t("hidePassword")
+                          : t("showPassword")
                       }
                       title={
                         showPassword
-                          ? "Hide password"
-                          : "Show password"
+                          ? t("hidePassword")
+                          : t("showPassword")
                       }
                       style={passwordIconButtonStyle}
                     >
@@ -427,12 +518,12 @@ const PatientRegister = () => {
                   </div>
 
                   <p style={{ color: "red" }}>
-                    {errors.password?.message}
+                    {displayError(errors.password)}
                   </p>
                 </FormGroup>
 
                 <FormGroup>
-                  <Label>Confirm Password</Label>
+                  <Label>{t("confirmPassword")}</Label>
 
                   <div style={{ position: "relative" }}>
                     <input
@@ -441,10 +532,10 @@ const PatientRegister = () => {
                           ? "text"
                           : "password"
                       }
-                      placeholder="Confirm Password"
+                      placeholder={t("confirmPassword")}
                       className="form-control"
                       autoComplete="new-password"
-                      style={{ paddingRight: "45px" }}
+                      style={isArabic ? { paddingLeft: "45px" } : { paddingRight: "45px" }}
                       {...register("confirmPassword")}
                     />
 
@@ -457,13 +548,13 @@ const PatientRegister = () => {
                       }
                       aria-label={
                         showConfirmPassword
-                          ? "Hide confirm password"
-                          : "Show confirm password"
+                          ? t("hideConfirm")
+                          : t("showConfirm")
                       }
                       title={
                         showConfirmPassword
-                          ? "Hide confirm password"
-                          : "Show confirm password"
+                          ? t("hideConfirm")
+                          : t("showConfirm")
                       }
                       style={passwordIconButtonStyle}
                     >
@@ -476,7 +567,7 @@ const PatientRegister = () => {
                   </div>
 
                   <p style={{ color: "red" }}>
-                    {errors.confirmPassword?.message}
+                    {displayError(errors.confirmPassword)}
                   </p>
                 </FormGroup>
 
@@ -486,7 +577,7 @@ const PatientRegister = () => {
                     type="submit"
                     className="w-100"
                   >
-                    Create Account
+                    {t("create")}
                   </Button>
                 </FormGroup>
 
@@ -500,14 +591,16 @@ const PatientRegister = () => {
                           : "red",
                       }}
                     >
-                      {message}
+                      {isArabic && message?.includes("Successful")
+                        ? "تم إنشاء الحساب بنجاح"
+                        : message}
                     </h5>
                   </FormGroup>
                 )}
 
                 <FormGroup className="text-center">
-                  Already have an account?{" "}
-                  <Link to="/">Login</Link>
+                  {t("already")}{" "}
+                  <Link to="/">{t("login")}</Link>
                 </FormGroup>
               </form>
             </CardBody>

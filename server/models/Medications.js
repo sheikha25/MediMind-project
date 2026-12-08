@@ -1,222 +1,177 @@
 import mongoose from "mongoose";
 
-const UserSchema = mongoose.Schema({
-  name: {
+const MedicationSchema = mongoose.Schema({
+  userEmail: {
     type: String,
     required: true,
+    trim: true,
   },
 
-  email: {
+  medicationName: {
     type: String,
     required: true,
-    unique: true,
+    trim: true,
   },
 
-  phoneNumber: {
-    type: String,
-    required: true,
-  },
-
-  password: {
-    type: String,
-    required: true,
-  },
-
-  isEmailVerified: {
-  type: Boolean,
-  default: false,
-},
-
-emailVerificationToken: {
+  // Medication reference information
+medicationCatalogId: {
   type: String,
   default: "",
+  trim: true,
 },
 
-emailVerificationExpires: {
-  type: Date,
+activeIngredient1: {
+  type: String,
+  default: "",
+  trim: true,
 },
 
-  role: {
+activeIngredient2: {
+  type: String,
+  default: "",
+  trim: true,
+},
+
+  medicationForm: {
+    type: String,
+    required: true,
+    enum: [
+      "Tablet",
+      "Capsule",
+      "Injection",
+      "Cream/Ointment",
+      "Inhaler",
+      "Eye Drops",
+      "Ear Drops",
+      "Liquid/Syrup",
+      "Patch",
+      "Suppository",
+      "Other",
+    ],
+  },
+
+  topicalDosage: {
+    type: String,
+    default: "",
+    trim: true,
+  },
+
+  // Existing field, retained for compatibility
+  // Example: "2 capsules"
+  dosage: {
     type: String,
     required: true,
   },
 
-    accountDeletionStatus: {
-    type: String,
-    enum: ["None", "Pending", "Approved", "Rejected"],
-    default: "None",
+  // New: quantity administered at each scheduled dose
+  doseQuantity: {
+    type: Number,
+    min: 0,
+    default: null,
   },
 
-  medicalCondition: {
+  // New: capsule, tablet, ml, etc.
+  doseUnit: {
+    type: String,
+    default: "",
+  },
+
+  // New: e.g. "500 mg per capsule"
+  medicationStrength: {
+    type: String,
+    default: "",
+    trim: true,
+  },
+
+  // New: quantity dispensed or currently available
+  suppliedQuantity: {
+    type: Number,
+    min: 0,
+    default: null,
+  },
+
+  frequency: {
+    type: String,
+    required: true,
+  },
+
+  timing: {
+    type: String,
+    required: true,
+  },
+
+  timingOffsetMinutes: {
+    type: Number,
+    min: 0,
+    default: 0,
+  },
+
+  reminderTimes: {
     type: [String],
-    default: undefined,
-  },
-
-  age: {
-    type: Number,
-    min: 0,
-  },
-
-  gender: {
-    type: String,
-    enum: ["Male", "Female"],
-    trim: true,
-  },
-
-  height: {
-    type: Number,
-    min: 0,
-  },
-
-  weight: {
-    type: Number,
-    min: 0,
-  },
-
-  bloodType: {
-    type: String,
-    trim: true,
-  },
-
-  allergies: {
-    type: [String],
-    default: undefined,
-  },
-
-  emergencyContact: {
-    type: String,
-    trim: true,
+    default: [],
   },
 
   
-
-dailyRoutine: {
-  breakfast: {
-    type: String,
-    default: "",
-  },
-
-  lunch: {
-    type: String,
-    default: "",
-  },
-
-  dinner: {
-    type: String,
-    default: "",
-  },
-
-  wake: {
-    type: String,
-    default: "",
-  },
-
-  sleep: {
-    type: String,
-    default: "",
-  },
+weeklyDay: {
+  type: [
+    {
+      type: String,
+      enum: [
+        "Sunday",
+        "Monday",
+        "Tuesday",
+        "Wednesday",
+        "Thursday",
+        "Friday",
+        "Saturday",
+      ],
+    },
+  ],
+  default: [],
 },
 
 
-routineSetupCompleted: {
-  type: Boolean,
-  default: false,
-},
+  startDate: {
+    type: Date,
+    default: Date.now,
+  },
 
-routineSetupDeferred: {
-  type: Boolean,
-  default: false,
-},
+  endDate: {
+    type: Date,
+    default: null,
+    validate: {
+      validator: function (value) {
+        if (!value || !this.startDate) {
+          return true;
+        }
 
+        return value >= this.startDate;
+      },
 
-  notificationsEnabled: {
+      message: "End date cannot be earlier than start date.",
+    },
+  },
+
+  isActive: {
     type: Boolean,
     default: true,
   },
 
-  profilepic: {
+  instructions: {
     type: String,
     default: "",
   },
 
-  patientLinkCode: {
+  prescriptionImage: {
     type: String,
-    unique: true,
-    sparse: true,
-    uppercase: true,
-    trim: true,
+    default: "",
   },
-
-  degree: {
-    type: String,
-  },
-
-  experience: {
-    type: Number,
-  },
-
-  certificates: [
-    {
-      certificateName: {
-        type: String,
-        required: true,
-      },
-
-      certificateFile: {
-        type: String,
-        required: true,
-      },
-    },
-  ],
-
-
-  professionalVerificationStatus: {
-  type: String,
-  enum: ["Not Submitted", "Pending", "Verified", "Rejected"],
-  default: "Not Submitted",
-},
-
-professionalVerifiedAt: {
-  type: Date,
-  default: null,
-},
-
-  languages: {
-    type: [String],
-    default: undefined,
-  },
-
-  availability: {
-    type: [String],
-    default: undefined,
-  },
-
-  availableTimes: {
-    type: [String],
-    default: undefined,
-  },
-
-  location: {
-    type: String,
-  },
-
-  bio: {
-    type: String,
-  },
-
-  latitude: {
-  type: Number,
-},
-
-longitude: {
-  type: Number,
-},
 });
 
-const UserModel = mongoose.model(
-  "UsersTbl",
-  UserSchema,
-  "UsersTbl"
+const MedicationModel = mongoose.model(
+  "MedicationsTbl",
+  MedicationSchema,
+  "MedicationsTbl"
 );
 
-export default UserModel;
+export default MedicationModel;

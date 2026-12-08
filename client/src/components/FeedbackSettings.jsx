@@ -1,11 +1,63 @@
 
 import { useEffect, useState } from "react";
 import { useSelector } from "react-redux";
+import axios from "axios";
+
+import AchievementCelebration from "./AchievementCelebration";
+
 import {
   Card,
   CardBody,
   Button,
 } from "reactstrap";
+
+
+/* TEMPORARY CELEBRATION DEMO */
+const achievementDefinitions = [
+  {
+    id: "little_healer",
+    name: "Beginner",
+    nameAr: "أولى الخطوات",
+    description: "Take and record your first scheduled medication dose.",
+    descriptionAr: "تناول وسجّل أول جرعة دواء مجدولة.",
+  },
+  {
+    id: "routine_guardian",
+    name: "Routine Keeper",
+    nameAr: "حارس الروتين",
+    description: "Successfully complete all scheduled doses for one treatment day.",
+    descriptionAr: "أكمل جميع الجرعات المجدولة ليوم علاجي واحد بنجاح.",
+  },
+  {
+    id: "streak_royalty",
+    name: "Streak Champion",
+    nameAr: "بطل الاستمرارية",
+    description: "Successfully complete 3 consecutive scheduled treatment days.",
+    descriptionAr: "أكمل ٣ أيام علاجية مجدولة متتالية بنجاح.",
+  },
+  {
+    id: "medication_master",
+    name: "Medication Master",
+    nameAr: "خبير الالتزام",
+    description: "Achieve at least 90% adherence across 10 scheduled doses or successfully complete a qualifying short treatment course.",
+    descriptionAr: "حقق التزامًا لا يقل عن ٩٠٪ عبر ١٠ جرعات مجدولة، أو أكمل دورة علاجية قصيرة مؤهلة بنجاح.",
+  },
+  {
+    id: "monthly_champion",
+    name: "Monthly Champion",
+    nameAr: "بطل الشهر",
+    description: "Achieve at least 90% adherence across 30 scheduled medication days.",
+    descriptionAr: "حقق التزامًا لا يقل عن ٩٠٪ خلال ٣٠ يومًا علاجيًا مجدولًا.",
+  },
+  {
+    id: "dedication_legend",
+    name: "Dedication Legend",
+    nameAr: "أسطورة الالتزام",
+    description: "Earn Medication Master, then complete additional qualifying treatment milestones.",
+    descriptionAr: "احصل على شارة خبير الالتزام، ثم أكمل إنجازات علاجية إضافية مؤهلة.",
+  },
+];
+/* END TEMPORARY CELEBRATION DEMO */
 
 
 const FeedbackSettings = () => {
@@ -25,6 +77,14 @@ const FeedbackSettings = () => {
   const [rating, setRating] = useState(0);
   const [hoverRating, setHoverRating] = useState(0);
   const [message, setMessage] = useState("");
+
+  const [category, setCategory] = useState("General Feedback");
+const [submitting, setSubmitting] = useState(false);
+const [messageType, setMessageType] = useState("danger");
+
+const isPatient = user?.role?.toLowerCase() === "patient";
+
+const [demoCelebration, setDemoCelebration] = useState(null);
 
   useEffect(() => {
     const syncLanguage = () => {
@@ -48,37 +108,71 @@ const FeedbackSettings = () => {
     };
   }, []);
 
-  const handleSubmit = (event) => {
-    event.preventDefault();
 
-    if (!name.trim() || !email.trim() || !feedback.trim()) {
-      setMessage(
-        t(
-          "Please complete all required fields.",
-          "يرجى تعبئة جميع الحقول المطلوبة."
-        )
-      );
-      return;
-    }
+const handleSubmit = async (event) => {
+  event.preventDefault();
 
-    if (rating === 0) {
-      setMessage(
-        t(
-          "Please select a rating.",
-          "يرجى اختيار تقييم."
-        )
-      );
-      return;
-    }
+  if (submitting) return;
 
-    // Feedback submission API will be connected later.
+  if (!name.trim() || !email.trim() || !feedback.trim()) {
+    setMessageType("danger");
     setMessage(
       t(
-        "Feedback submission is not available yet.",
-        "إرسال الملاحظات غير متاح حاليًا."
+        "Please complete all required fields.",
+        "يرجى تعبئة جميع الحقول المطلوبة."
       )
     );
-  };
+    return;
+  }
+
+  if (category === "Reminder Effectiveness" && rating === 0) {
+    setMessageType("danger");
+    setMessage(
+      t(
+        "Please rate the medication reminders.",
+        "يرجى تقييم فعالية تذكيرات الأدوية."
+      )
+    );
+    return;
+  }
+
+  try {
+    setSubmitting(true);
+    setMessage("");
+
+    await axios.post("http://localhost:3002/feedback/submit", {
+      userEmail: email,
+      category,
+      message: feedback.trim(),
+      rating: rating > 0 ? rating : null,
+    });
+
+    setMessageType("success");
+    setMessage(
+      t(
+        "Thank you! Your feedback has been submitted successfully.",
+        "شكرًا لك! تم إرسال ملاحظاتك بنجاح."
+      )
+    );
+
+    setFeedback("");
+    setRating(0);
+    setHoverRating(0);
+    setCategory("General Feedback");
+  } catch (error) {
+    setMessageType("danger");
+    setMessage(
+      error.response?.data?.message ||
+        t(
+          "Unable to submit feedback. Please try again.",
+          "تعذر إرسال الملاحظات. يرجى المحاولة مرة أخرى."
+        )
+    );
+  } finally {
+    setSubmitting(false);
+  }
+};
+
 
   return (
     <div
@@ -287,6 +381,43 @@ const FeedbackSettings = () => {
                   required
                 />
 
+
+<label htmlFor="feedback-category" className="feedback-label">
+  {t("Feedback Category", "نوع الملاحظات")}
+</label>
+
+<select
+  id="feedback-category"
+  className="form-select feedback-input mb-3"
+  value={category}
+  onChange={(event) => {
+    setCategory(event.target.value);
+    setMessage("");
+    setRating(0);
+  }}
+>
+  <option value="General Feedback">
+    {t("General Feedback", "ملاحظات عامة")}
+  </option>
+
+  <option value="Suggestion">
+    {t("Suggestion", "اقتراح")}
+  </option>
+
+  {isPatient && (
+    <option value="Reminder Effectiveness">
+      {t(
+        "Rate Reminder Effectiveness",
+        "تقييم فعالية تذكيرات الأدوية"
+      )}
+    </option>
+  )}
+
+  <option value="Report Issue">
+    {t("Report an Issue", "الإبلاغ عن مشكلة")}
+  </option>
+</select>
+
                 <label
                   htmlFor="feedback-text"
                   className="feedback-label"
@@ -308,66 +439,72 @@ const FeedbackSettings = () => {
                   required
                 />
 
-                <label className="feedback-label">
-                  {t(
-                    "Rate Your Experience",
-                    "قيّم تجربتك"
-                  )}
-                </label>
+                
+{category === "Reminder Effectiveness" && isPatient && (
+  <>
+    <label className="feedback-label">
+      {t(
+        "Rate Reminder Effectiveness",
+        "قيّم فعالية تذكيرات الأدوية"
+      )}
+    </label>
 
-                <div
-                  className="mb-4"
-                  style={{ direction: "ltr", textAlign: isArabic ? "right" : "left" }}
-                >
-                  <div
-                    style={{
-                      display: "inline-flex",
-                      flexDirection: "row",
-                      gap: "5px",
-                    }}
-                    onMouseLeave={() => setHoverRating(0)}
-                  >
-                    {[1, 2, 3, 4, 5].map((star) => (
-                      <button
-                        key={star}
-                        type="button"
-                        className="feedback-star"
-                        onClick={() => {
-                          setRating(star);
-                          setMessage("");
-                        }}
-                        onMouseEnter={() =>
-                          setHoverRating(star)
-                        }
-                        aria-label={t(
-                          `Rate ${star} out of 5`,
-                          `تقييم ${star} من 5`
-                        )}
-                        aria-pressed={rating === star}
-                        style={{
-                          color:
-                            star <= (hoverRating || rating)
-                              ? "#f5b301"
-                              : "#9ca3af",
-                        }}
-                      >
-                        ★
-                      </button>
-                    ))}
-                  </div>
+    <div
+      className="mb-4"
+      style={{
+        direction: "ltr",
+        textAlign: isArabic ? "right" : "left",
+      }}
+    >
+      <div
+        style={{
+          display: "inline-flex",
+          flexDirection: "row",
+          gap: "5px",
+        }}
+        onMouseLeave={() => setHoverRating(0)}
+      >
+        {[1, 2, 3, 4, 5].map((star) => (
+          <button
+            key={star}
+            type="button"
+            className="feedback-star"
+            onClick={() => {
+              setRating(star);
+              setMessage("");
+            }}
+            onMouseEnter={() => setHoverRating(star)}
+            aria-label={t(
+              `Rate ${star} out of 5`,
+              `تقييم ${star} من 5`
+            )}
+            aria-pressed={rating === star}
+            style={{
+              color:
+                star <= (hoverRating || rating)
+                  ? "#f5b301"
+                  : "#9ca3af",
+            }}
+          >
+            ★
+          </button>
+        ))}
+      </div>
 
-                  <div className="feedback-rating-text">
-                    {rating === 0
-                      ? t(
-                          "Select a rating",
-                          "اختر تقييمًا"
-                        )
-                      : t(
-                          `${rating} out of 5 stars`,
-                          `${rating} من 5 نجوم`
-                        )}
-                  </div>
-                </div>
+      <div className="feedback-rating-text">
+        {rating === 0
+          ? t("Select a rating", "اختر تقييمًا")
+          : t(
+              `${rating} out of 5 stars`,
+              `${rating} من 5 نجوم`
+            )}
+      </div>
+    </div>
+  </>
+)}
+
+
+                  
 
                 {message && (
                   <div
@@ -381,6 +518,7 @@ const FeedbackSettings = () => {
                 <Button
                   color="primary"
                   type="submit"
+                  disabled={submitting}
                   className="w-100"
                   style={{
                     fontSize: "20px",
@@ -389,15 +527,61 @@ const FeedbackSettings = () => {
                     borderRadius: "10px",
                   }}
                 >
-                  {t(
-                    "Send Feedback",
-                    "إرسال الملاحظات"
-                  )}
+                  {submitting
+  ? t("Sending...", "جارٍ الإرسال...")
+  : t("Send Feedback", "إرسال الملاحظات")}
                 </Button>
               </form>
             </CardBody>
           </Card>
+
+
+{/* TEMPORARY CELEBRATION DEMO — REMOVE AFTER REVIEW */}
+{isPatient && (
+  <div
+    style={{
+      display: "grid",
+      gridTemplateColumns: "repeat(3, minmax(0, 1fr))",
+      gap: "10px",
+      maxWidth: "750px",
+      marginTop: "20px",
+    }}
+  >
+    {achievementDefinitions.map((badge) => (
+      <Button
+        key={badge.id}
+        type="button"
+        color="primary"
+        outline
+        onClick={() => setDemoCelebration(badge)}
+        style={{
+          padding: "12px 8px",
+          borderRadius: "10px",
+          fontSize: "14px",
+          fontWeight: 600,
+          whiteSpace: "normal",
+        }}
+      >
+        {isArabic ? badge.nameAr : badge.name}
+      </Button>
+    ))}
+  </div>
+)}
+{/* END TEMPORARY CELEBRATION DEMO */}
+
       </div>
+
+
+{/* TEMPORARY CELEBRATION POPUP */}
+{isPatient && demoCelebration && (
+  <AchievementCelebration
+    achievement={demoCelebration}
+    language={language}
+    onClose={() => setDemoCelebration(null)}
+  />
+)}
+{/* END TEMPORARY CELEBRATION POPUP */}
+
     </div>
   );
 };
