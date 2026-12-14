@@ -41,37 +41,52 @@ import { BrowserRouter, Routes, Route } from "react-router-dom";
 import { Container } from "reactstrap";
 import FloatingChatbot from "./components/FloatingChatbot";
 import { useLocation } from "react-router-dom";
+import AchievementWatcher from "./components/AchievementWatcher";
+import { useSelector } from "react-redux";
 
 
 const PatientFloatingChatbot = () => {
   const { pathname } = useLocation();
 
- const allowedPages = [
-  // Patient pages
-  "/home",
-  "/medications",
-  "/reports",
-  "/analytics",
-  "/achievements",
-  "/settings",
-  "/caregiver",
-
-  // Caregiver pages
-  "/caregiver-home",
-  "/caregiver-reports",
-  "/caregiver-analytics",
-  "/caregiver-settings",
-  "/caregiver-link-patient",
-];
-
-  const shouldShow = allowedPages.some(
-    (path) =>
-      pathname === path ||
-      pathname.startsWith(`${path}/`)
+  const user = useSelector(
+    (state) => state.user.user
   );
 
-  return shouldShow ? <FloatingChatbot /> : null;
+  const allowedPages = [
+    // Patient pages
+    "/home",
+    "/medications",
+    "/reports",
+    "/analytics",
+    "/achievements",
+    "/settings",
+    "/caregiver",
+
+    // Caregiver pages
+    "/caregiver-home",
+    "/caregiver-reports",
+    "/caregiver-analytics",
+    "/caregiver-settings",
+    "/caregiver-link-patient",
+  ];
+
+  const isAllowedUser =
+    Boolean(user?._id) &&
+    ["patient", "caregiver"].includes(user?.role);
+
+  const shouldShow =
+    isAllowedUser &&
+    allowedPages.some(
+      (path) =>
+        pathname === path ||
+        pathname.startsWith(`${path}/`)
+    );
+
+  return shouldShow ? (
+    <FloatingChatbot key={String(user._id)} />
+  ) : null;
 };
+
 
 function App() {
   useEffect(() => {
@@ -87,6 +102,7 @@ function App() {
   return (
     <Container fluid>
       <BrowserRouter>
+      <AchievementWatcher />
         <Routes>
           <Route path="/" element={<Login />} />
           <Route path="/Splashscreen" element={<Splashscreen />}/>

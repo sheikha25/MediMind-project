@@ -22,6 +22,8 @@ import { classifyPrescriptionText } from "./ml/prescriptionPredictor.js";
 import { getCachedSmartNotifications } from "./utils/smartNotificationCache.js";
 import { getSmartBehaviorNotifications } from "./utils/smartBehaviorNotifications.js";
 import { createRequire } from "node:module";
+import { randomBytes } from "node:crypto";
+import {systemKnowledgeAnswers,} from "./ml/chatbotKnowledge.js";
 
 const require = createRequire(import.meta.url);
 
@@ -186,9 +188,9 @@ app.use("/uploads", express.static("uploads"));
 const transporter = nodemailer.createTransport({
   service: "gmail",
   auth: {
-    user: process.env.EMAIL_USER,
-    pass: process.env.EMAIL_PASS
-}
+    user: "MediMindproject@gmail.com",
+    pass: "puvenkivfsahgwdc",
+  },
 });
 /*const multer = require("multer");
 const path = require("path");
@@ -4681,6 +4683,91 @@ app.get("/verify-email", async (req, res) => {
   }
 });
 
+
+
+const chatbotSessions = new Map();
+
+const CHATBOT_SESSION_DURATION =
+  8 * 60 * 60 * 1000;
+
+
+// Create a session after successful login.
+const createChatbotSession = (user) => {
+  const token = randomBytes(32).toString("hex");
+
+  // Remove expired sessions.
+  for (const [key, session] of chatbotSessions) {
+    if (session.expiresAt <= Date.now()) {
+      chatbotSessions.delete(key);
+    }
+  }
+
+  chatbotSessions.set(token, {
+    userId: user._id.toString(),
+    expiresAt:
+      Date.now() + CHATBOT_SESSION_DURATION,
+  });
+
+  return token;
+};
+
+
+// Identify the authenticated chatbot user.
+const getAuthenticatedChatbotUser = async (req) => {
+  const authorization =
+    req.headers.authorization || "";
+
+  const match = authorization.match(
+    /^Bearer ([a-f0-9]{64})$/i
+  );
+
+  if (!match) return null;
+
+  const token = match[1];
+
+  const session = chatbotSessions.get(token);
+
+  if (!session) return null;
+
+  if (session.expiresAt <= Date.now()) {
+    chatbotSessions.delete(token);
+    return null;
+  }
+
+  const user = await UserModel.findById(
+    session.userId
+  ).select("_id name email role isEmailVerified");
+
+  if (
+    !user ||
+    !user.isEmailVerified ||
+    !["patient", "caregiver"].includes(user.role)
+  ) {
+    return null;
+  }
+
+  return user;
+};
+
+
+
+app.post("/ml/chatbot/logout", (req, res) => {
+  const authorization =
+    req.headers.authorization || "";
+
+  const match = authorization.match(
+    /^Bearer ([a-f0-9]{64})$/i
+  );
+
+  if (match) {
+    chatbotSessions.delete(match[1]);
+  }
+
+  return res.json({
+    success: true,
+  });
+});
+
 // logining
 app.post("/login", async (req, res) => {
   try {
@@ -4729,10 +4816,17 @@ app.post("/login", async (req, res) => {
     delete safeUser.emailVerificationToken;
     delete safeUser.emailVerificationExpires;
 
-    res.send({
-      user: safeUser,
-      message: "success",
-    });
+    const chatbotToken =
+  ["patient", "caregiver"].includes(user.role)
+    ? createChatbotSession(user)
+    : null;
+
+res.send({
+  user: safeUser,
+  chatbotToken,
+  message: "success",
+});
+
   } catch (error) {
     console.log("Login Error:", error);
 
@@ -8195,42 +8289,651 @@ const normalizeMedicationNameForLookup = (value) =>
 
 
 
+
 const chatbotAnswers = {
+
+  ...systemKnowledgeAnswers,
+
+  GREETING: {
+    roles: ["patient", "caregiver"],
+    en: "Hello! 💙 I'm Medi, your MediMind assistant. How can I help you today?",
+    ar: "مرحبًا! 💙 أنا ميدي، مساعدك في ميدي مايند. كيف يمكنني مساعدتك اليوم؟",
+  },
+
+  ISLAMIC_GREETING: {
+    roles: ["patient", "caregiver"],
+    en: "Wa Alaikum Assalam Wa Rahmatullahi Wa Barakatuh! 💙 How can I help you today?",
+    ar: "وعليكم السلام ورحمة الله وبركاته! 💙 كيف يمكنني مساعدتك اليوم؟",
+  },
+
+  GOOD_MORNING: {
+    roles: ["patient", "caregiver"],
+    en: "Good morning! ☀️ Wishing you a lovely day. How can I help you?",
+    ar: "صباح النور! ☀️ أتمنى لك يومًا جميلًا. كيف يمكنني مساعدتك؟",
+  },
+
+  GOOD_AFTERNOON: {
+    roles: ["patient", "caregiver"],
+    en: "Good afternoon! 💙 How can I assist you today?",
+    ar: "طاب نهارك! 💙 كيف يمكنني مساعدتك اليوم؟",
+  },
+
+  GOOD_EVENING: {
+    roles: ["patient", "caregiver"],
+    en: "Good evening! 💙 How can I help you?",
+    ar: "مساء النور! 💙 كيف يمكنني مساعدتك؟",
+  },
+
+  GOOD_NIGHT: {
+    roles: ["patient", "caregiver"],
+    en: "Good night! 🌙 Wishing you a peaceful rest.",
+    ar: "تصبح على خير! 🌙 أتمنى لك ليلة هادئة ونومًا مريحًا.",
+  },
+
+  GOODBYE: {
+    roles: ["patient", "caregiver"],
+    en: "Goodbye! 💙 Take care, and remember that I'm here whenever you need help with MediMind.",
+    ar: "في أمان الله! 💙 أنا هنا متى ما احتجت إلى المساعدة في استخدام ميدي مايند.",
+  },
+
+  THANK_YOU: {
+    roles: ["patient", "caregiver"],
+    en: "You're very welcome! 💙 I'm happy to help.",
+    ar: "العفو! 💙 يسعدني دائمًا مساعدتك.",
+  },
+
+  HOW_ARE_YOU: {
+    roles: ["patient", "caregiver"],
+    en: "I'm here and ready to help! 💙 Is there anything you need assistance with in MediMind?",
+    ar: "أنا هنا وجاهز لمساعدتك! 💙 هل تحتاج إلى المساعدة في استخدام ميدي مايند؟",
+  },
+
+  BOT_IDENTITY: {
+    roles: ["patient", "caregiver"],
+    en: "I'm Medi, MediMind's smart assistant. I help you understand and use MediMind's features. I'm not a doctor and cannot provide medical advice.",
+    ar: "أنا ميدي، المساعد الذكي لميدي مايند. أساعدك على فهم واستخدام خصائص النظام. لست طبيبًا ولا أقدم استشارات طبية.",
+  },
+
+  BOT_CAPABILITIES: {
+    roles: ["patient", "caregiver"],
+    en: "I can help you understand medication schedules, reminders, medication history, caregiver services, and MediMind settings. I cannot diagnose conditions or recommend medications.",
+    ar: "يمكنني مساعدتك في فهم جداول الأدوية والتذكيرات وسجل الأدوية وخدمات مقدمي الرعاية وإعدادات ميدي مايند. لا يمكنني تشخيص الأمراض أو اقتراح الأدوية.",
+  },
+
+  COMPLIMENT: {
+    roles: ["patient", "caregiver"],
+    en: "That's very kind of you! 💙 I'm glad I could help.",
+    ar: "شكرًا لك على كلماتك الجميلة! 💙 يسعدني أنني استطعت مساعدتك.",
+  },
+
+  APOLOGY: {
+    roles: ["patient", "caregiver"],
+    en: "No worries at all! 💙 How can I help you?",
+    ar: "لا بأس أبدًا! 💙 كيف يمكنني مساعدتك؟",
+  },
+
   ADD_MEDICATION: {
-    en: "To add a medication, open Medications and select Add Medication. Enter the medication details or upload a prescription for assisted entry. Review everything before saving.",
-    ar: "لإضافة دواء، افتح صفحة الأدوية ثم اختر إضافة دواء. أدخل التفاصيل أو ارفع وصفة طبية للمساعدة في تعبئة البيانات. راجع جميع المعلومات قبل الحفظ.",
     roles: ["patient"],
+    en: "To add a medication:\n1. Open Medications.\n2. Select Add Medication.\n3. Enter your medication details as prescribed.\n4. Review the information and reminder times.\n5. Save your medication.\n\nYou can also upload a prescription image to help fill in the details.",
+    ar: "لإضافة دواء:\n١. افتح صفحة الأدوية.\n٢. اضغط على إضافة دواء.\n٣. أدخل بيانات الدواء حسب الوصفة الطبية.\n٤. راجع المعلومات ومواعيد التذكير.\n٥. احفظ الدواء.\n\nيمكنك أيضًا رفع صورة الوصفة الطبية للمساعدة في تعبئة البيانات.",
   },
 
   VIEW_SCHEDULE: {
-    en: "Open your Patient Dashboard to view today's scheduled doses, reminder times, and medication status.",
-    ar: "افتح لوحة تحكم المريض لعرض جرعات اليوم ومواعيد التذكيرات وحالة الأدوية.",
     roles: ["patient"],
+    en: "Open your patient dashboard to view your scheduled medications, reminder times, and recorded dose statuses.",
+    ar: "افتح لوحة التحكم الخاصة بك لعرض الأدوية المجدولة ومواعيد التذكيرات وحالات الجرعات المسجلة.",
+  },
+
+  VIEW_HISTORY: {
+    roles: ["patient"],
+    en: "Open Medication History to review your previously recorded doses. You can filter your records by date, medication, and status, including Taken, Missed, and Skipped.",
+    ar: "افتح سجل الأدوية لمراجعة جرعاتك السابقة. يمكنك تصفية السجل حسب التاريخ والدواء والحالة، بما في ذلك الجرعات المأخوذة والفائتة والمتخطاة.",
+  },
+
+  OCR_HELP: {
+    roles: ["patient"],
+    en: "Open Add Medication and upload a clear image of your prescription. MediMind will attempt to extract the medication details automatically.\n\nAlways compare the extracted information with your original prescription and correct any errors before saving.",
+    ar: "افتح صفحة إضافة دواء وارفع صورة واضحة للوصفة الطبية. سيحاول ميدي مايند استخراج بيانات الدواء تلقائيًا.\n\nتأكد دائمًا من مطابقة البيانات المستخرجة للوصفة الأصلية وصحح أي أخطاء قبل الحفظ.",
+  },
+
+  DAILY_ROUTINE: {
+    roles: ["patient"],
+    en: "Open Daily Routine to set your wake-up, breakfast, lunch, dinner, and sleeping times. MediMind uses your routine to help suggest reminder times. Always follow your healthcare professional's medication instructions.",
+    ar: "افتح صفحة الروتين اليومي لتحديد أوقات الاستيقاظ والفطور والغداء والعشاء والنوم. يستخدم ميدي مايند روتينك للمساعدة في اقتراح مواعيد التذكيرات. التزم دائمًا بتعليمات المختص الصحي بشأن أدويتك.",
   },
 
   VIEW_PATIENTS: {
-    en: "Open the Caregiver Dashboard and go to My Patients. Select a linked patient to view their information.",
-    ar: "افتح لوحة تحكم مقدم الرعاية ثم انتقل إلى مرضاي، واختر المريض المرتبط لعرض معلوماته.",
     roles: ["caregiver"],
-  },
-
-  CHANGE_LANGUAGE: {
-    en: "Open Settings, select Language, and choose English or Arabic. Your selected language is saved for future visits.",
-    ar: "افتح الإعدادات ثم اختر اللغة وحدد العربية أو الإنجليزية. سيتم حفظ اللغة المختارة لاستخدامها لاحقًا.",
-    roles: ["patient", "caregiver"],
+    en: "Open your Caregiver Dashboard and select My Patients. Choose your linked patient to view the information you are authorized to access.",
+    ar: "افتح لوحة تحكم مقدم الرعاية واختر مرضاي. حدد المريض المرتبط بك لعرض المعلومات المسموح لك بالاطلاع عليها.",
   },
 
   CAREGIVER_HELP: {
-    en: "Patients can manage caregiver connections through the Caregiver page. Caregivers can manage patient-link requests through their linking page.",
-    ar: "يمكن للمريض إدارة ارتباط مقدم الرعاية من صفحة مقدم الرعاية، ويمكن لمقدم الرعاية إدارة طلبات ربط المرضى من صفحة الربط.",
     roles: ["patient", "caregiver"],
+    en: "MediMind allows patients and caregivers to connect through a linking request. Open the caregiver or patient linking page to manage your connection requests.",
+    ar: "يتيح ميدي مايند الربط بين المريض ومقدم الرعاية من خلال طلب ارتباط. افتح صفحة الارتباط لإدارة طلباتك.",
   },
+
+  CONTACT_CAREGIVER: {
+    roles: ["patient"],
+    en: "To contact your caregiver:\n1. Open your patient dashboard.\n2. Find your caregiver card.\n3. Select the messaging option.\n4. Type and send your message.\n\nYou need an active caregiver connection to use this feature. Messaging is not an emergency service.",
+    ar: "للتواصل مع مقدم الرعاية:\n١. افتح لوحة التحكم الخاصة بك.\n٢. انتقل إلى بطاقة مقدم الرعاية.\n٣. اختر خيار المراسلة.\n٤. اكتب رسالتك وأرسلها.\n\nيجب أن يكون لديك ارتباط نشط بمقدم رعاية لاستخدام هذه الميزة. المراسلة ليست خدمة طوارئ.",
+  },
+
+  CAREGIVER_REPLACEMENT: {
+    roles: ["patient"],
+    en: "You can submit a caregiver replacement request through the caregiver management section. Provide your reason for requesting a replacement. The administrator will review your request and coordinate the replacement process.",
+    ar: "يمكنك تقديم طلب استبدال مقدم الرعاية من خلال قسم إدارة مقدم الرعاية. اذكر سبب طلب الاستبدال، وسيقوم مسؤول النظام بمراجعة الطلب وتنسيق إجراءات الاستبدال.",
+  },
+
+  CHANGE_LANGUAGE: {
+    roles: ["patient", "caregiver"],
+    en: "Open Settings, select Language, and choose either English or Arabic.",
+    ar: "افتح الإعدادات، ثم اختر اللغة، وحدد العربية أو الإنجليزية.",
+  },
+
+  NOTIFICATIONS_HELP: {
+    roles: ["patient", "caregiver"],
+    en: "MediMind notifications help you stay informed about medication reminders and relevant updates. Smart notifications may identify patterns in recorded medication habits. They do not automatically change prescribed medication schedules.",
+    ar: "تساعدك إشعارات ميدي مايند على متابعة تذكيرات الأدوية والتحديثات المهمة. قد تتعرف الإشعارات الذكية على الأنماط في عادات تسجيل الجرعات، لكنها لا تغير مواعيد الأدوية الموصوفة تلقائيًا.",
+  },
+
+  MEDICAL_ADVICE: {
+    roles: ["patient", "caregiver"],
+    en: "I'm sorry, but I cannot provide medical advice, recommend medications, or decide whether you should change or repeat a dose. Please consult your doctor or pharmacist.\n\nI can help you access your recorded medication information in MediMind.",
+    ar: "عذرًا، لا يمكنني تقديم استشارات طبية أو اقتراح أدوية أو تحديد ما إذا كان ينبغي تغيير الجرعة أو تكرارها. يرجى التواصل مع طبيبك أو الصيدلي.\n\nيمكنني مساعدتك في الوصول إلى معلومات أدويتك المسجلة في ميدي مايند.",
+  },
+
+  URGENT_HELP: {
+    roles: ["patient", "caregiver"],
+    en: "This may be a medical emergency. Please contact emergency medical services immediately. Do not wait for MediMind or your caregiver to respond. MediMind is not an emergency medical service.",
+    ar: "قد تكون هذه حالة طبية طارئة. يرجى التواصل مع خدمات الطوارئ الطبية فورًا. لا تنتظر رد ميدي مايند أو مقدم الرعاية. ميدي مايند ليس خدمة طبية للطوارئ.",
+  },
+
+  CAREGIVER_PATIENT_LIMIT: {
+  roles: ["caregiver", "patient"],
+
+  en: `A caregiver can be linked to a maximum of ${
+    MAX_PATIENTS_PER_CAREGIVER
+  } patients at the same time. If the caregiver has reached this limit, another patient cannot be accepted until an existing connection ends.`,
+
+  ar: `يمكن لمقدم الرعاية الارتباط بحد أقصى ${
+    MAX_PATIENTS_PER_CAREGIVER
+  } من المرضى في الوقت نفسه. عند الوصول إلى الحد الأقصى، لا يمكن قبول مريض إضافي حتى ينتهي أحد الارتباطات الحالية.`,
+},
+
+FEELING_UNWELL: {
+  roles: ["patient", "caregiver"],
+
+  en: "I'm sorry you're feeling unwell today. 💙 Your health and well-being matter. Please consider contacting a healthcare professional if your symptoms persist or worsen. If your symptoms are severe, seek urgent medical help.",
+
+  ar: "يؤسفني أنك لا تشعر بخير اليوم. 💙 صحتك وراحتك مهمتان. يرجى التواصل مع مختص صحي إذا استمرت الأعراض أو ازدادت سوءًا، وطلب المساعدة الطبية العاجلة إذا كانت الأعراض شديدة.",
+},
+
+PATIENT_UNWELL: {
+  roles: ["patient", "caregiver"],
+
+  en: "I'm sorry to hear that. 💙 I hope they feel better soon. Please contact a healthcare professional about their symptoms. You can also review their recorded medication information in MediMind if you have permission to access it.",
+
+  ar: "يؤسفني سماع ذلك. 💙 أتمنى له الشفاء العاجل. يرجى التواصل مع مختص صحي بشأن الأعراض. يمكنك أيضًا مراجعة معلومات الأدوية المسجلة في ميدي مايند إذا كان لديك الإذن بالاطلاع عليها.",
+},
+
+EMOTIONAL_SUPPORT: {
+  roles: ["patient", "caregiver"],
+
+  en: "I'm sorry you're having a difficult time. 💙 Your well-being matters too. Consider reaching out to someone you trust or a qualified professional for support. I'm also here to help you with MediMind.",
+
+  ar: "يؤسفني أنك تمر بوقت صعب. 💙 راحتك وصحتك النفسية مهمتان أيضًا. حاول التواصل مع شخص تثق به أو مختص للحصول على الدعم. وأنا هنا لمساعدتك في استخدام ميدي مايند.",
+},
+
 };
 
-app.post("/ml/chatbot", (req, res) => {
-  try {
-    const { message, language = "en", role } = req.body || {};
+const getChatbotTodayDoses = async (userEmail) => {
+  if (!userEmail) {
+    throw new Error("Patient identity is required.");
+  }
 
+  const today = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Muscat",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
+
+  const doses = await DoseRecordModel.find({
+    userEmail,
+    scheduledDate: today,
+  })
+    .sort({ scheduledTime: 1 })
+    .lean();
+
+  return doses;
+};
+
+
+const getChatbotMedicationReply = (
+  intent,
+  doses,
+  language
+) => {
+  const isArabic = language === "ar";
+
+  const statusLabels = {
+    Upcoming: isArabic ? "مجدولة" : "Upcoming",
+    Taken: isArabic ? "مأخوذة" : "Taken",
+    Missed: isArabic ? "فائتة" : "Missed",
+    Skipped: isArabic ? "متخطاة" : "Skipped",
+  };
+
+  const formatDose = (dose) =>
+    isArabic
+      ? `• ${dose.medicationName}\n  الجرعة المسجلة: ${dose.dosage}\n  الموعد: ${dose.scheduledTime}\n  الحالة: ${statusLabels[dose.status]}`
+      : `• ${dose.medicationName}\n  Recorded dosage: ${dose.dosage}\n  Time: ${dose.scheduledTime}\n  Status: ${statusLabels[dose.status]}`;
+
+  const upcoming = doses.filter(
+    (dose) => dose.status === "Upcoming"
+  );
+
+  const missed = doses.filter(
+    (dose) => dose.status === "Missed"
+  );
+
+  const taken = doses.filter(
+    (dose) => dose.status === "Taken"
+  );
+
+  const skipped = doses.filter(
+    (dose) => dose.status === "Skipped"
+  );
+
+  switch (intent) {
+
+
+case "NEXT_DOSE": {
+
+  const currentTime = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Muscat",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).format(new Date());
+
+  // Only consider upcoming doses whose scheduled
+  // time has not passed.
+  const futureDoses = upcoming
+    .filter(
+      (dose) => dose.scheduledTime >= currentTime
+    )
+    .sort(
+      (a, b) =>
+        a.scheduledTime.localeCompare(b.scheduledTime)
+    );
+
+  if (!futureDoses.length) {
+    return isArabic
+      ? "لا توجد جرعات قادمة في سجلك اليوم. يمكنك مراجعة جدول أدويتك للاطلاع على المواعيد الأخرى."
+      : "There are no upcoming doses in today's records. You can check your medication schedule for other dates.";
+  }
+
+  const nextTime = futureDoses[0].scheduledTime;
+
+  // Include all medications scheduled
+  // at the same upcoming time.
+  const nextDoses = futureDoses.filter(
+    (dose) => dose.scheduledTime === nextTime
+  );
+
+  return (
+    (isArabic
+      ? `موعد جرعتك القادمة المسجلة اليوم هو الساعة ${nextTime}.`
+      : `Your next recorded dose time today is ${nextTime}.`) +
+    "\n\n" +
+    nextDoses.map(formatDose).join("\n\n")
+  );
+}
+
+    case "TODAY_MEDICATIONS": {
+      if (!doses.length) {
+        return isArabic
+          ? "لا توجد جرعات مسجلة في جدولك اليوم."
+          : "There are no dose records in your schedule today.";
+      }
+
+      const summary = isArabic
+        ? `عدد الجرعات المجدولة اليوم: ${doses.length}\n\nمأخوذة: ${taken.length}\nفائتة: ${missed.length}\nمتخطاة: ${skipped.length}\nمجدولة: ${upcoming.length}`
+        : `Total scheduled doses today: ${doses.length}\n\nTaken: ${taken.length}\nMissed: ${missed.length}\nSkipped: ${skipped.length}\nUpcoming: ${upcoming.length}`;
+
+      return (
+        summary +
+        "\n\n" +
+        doses.map(formatDose).join("\n\n")
+      );
+    }
+
+    case "REMAINING_DOSES": {
+      if (!upcoming.length) {
+        return isArabic
+          ? "لا توجد جرعات بحالة مجدولة في سجلك اليوم."
+          : "You have no doses marked as upcoming in today's records.";
+      }
+
+      return (
+        (isArabic
+          ? `عدد الجرعات التي لا تزال بحالة مجدولة اليوم: ${upcoming.length}`
+          : `Doses still marked as upcoming today: ${upcoming.length}`) +
+        "\n\n" +
+        upcoming.map(formatDose).join("\n\n")
+      );
+    }
+
+    case "MISSED_DOSES": {
+      if (!missed.length) {
+        return isArabic
+          ? "لا توجد جرعات مسجلة كجرعات فائتة اليوم. 💙"
+          : "You have no doses recorded as missed today. 💙";
+      }
+
+      return (
+        (isArabic
+          ? `عدد الجرعات المسجلة كجرعات فائتة اليوم: ${missed.length}`
+          : `Doses recorded as missed today: ${missed.length}`) +
+        "\n\n" +
+        missed.map(formatDose).join("\n\n") +
+        "\n\n" +
+        (isArabic
+          ? "إذا لم تكن متأكدًا مما يجب فعله بشأن جرعة فائتة، يرجى استشارة طبيبك أو الصيدلي."
+          : "If you are unsure what to do about a missed dose, please consult your doctor or pharmacist.")
+      );
+    }
+
+    default:
+      return null;
+  }
+};
+
+
+const getChatbotCaregiverReply = async (
+  patientEmail,
+  language
+) => {
+  const isArabic = language === "ar";
+
+  // Find the currently accepted caregiver.
+  const activeLink =
+    await CaregiverLinkModel.findOne({
+      patientEmail,
+      status: "Accepted",
+    }).lean();
+
+  if (activeLink) {
+
+    const caregiver = await UserModel.findOne({
+      email: activeLink.caregiverEmail,
+      role: "caregiver",
+    })
+      .select("name")
+      .lean();
+
+    if (!caregiver) {
+      return isArabic
+        ? "يوجد ارتباط مسجل، ولكن لم أتمكن من تحميل بيانات مقدم الرعاية."
+        : "A caregiver connection is recorded, but I could not load the caregiver's information.";
+    }
+
+    return isArabic
+      ? `مقدم الرعاية المرتبط بحسابك هو ${caregiver.name}.\n\nحالة الارتباط: نشط.\n\nيمكنك التواصل مع مقدم الرعاية من خلال بطاقة مقدم الرعاية في لوحة التحكم.`
+      : `Your linked caregiver is ${caregiver.name}.\n\nConnection status: Active.\n\nYou can contact your caregiver through the caregiver card on your dashboard.`;
+  }
+
+  // Check whether there are pending requests.
+  const pendingCount =
+    await CaregiverLinkModel.countDocuments({
+      patientEmail,
+      status: "Pending",
+    });
+
+  if (pendingCount > 0) {
+    return isArabic
+      ? `لا يوجد مقدم رعاية مرتبط بحسابك حاليًا.\n\nعدد طلبات الارتباط قيد الانتظار: ${pendingCount}.\n\nيمكنك متابعة الطلبات من صفحة مقدمي الرعاية.`
+      : `You do not currently have an active caregiver.\n\nPending connection requests: ${pendingCount}.\n\nYou can check your requests on the caregiver page.`;
+  }
+
+  return isArabic
+    ? "لا يوجد مقدم رعاية مرتبط بحسابك حاليًا، ولا توجد طلبات ارتباط قيد الانتظار. يمكنك البحث عن مقدم رعاية وإرسال طلب ارتباط من خلال صفحة مقدمي الرعاية."
+    : "You do not currently have a linked caregiver or any pending connection requests. You can search for a caregiver and send a connection request through the caregiver page.";
+};
+
+
+const getPersonalizedChatbotReply = (
+  intent,
+  language,
+  name,
+  defaultReply
+) => {
+  const firstName = String(name || "")
+    .trim()
+    .split(/\s+/)[0];
+
+  if (!firstName) return defaultReply;
+
+  const replies = {
+
+    GREETING: {
+      en: `Hello, ${firstName}! 💙 I'm Medi, your MediMind assistant. How can I help you today?`,
+      ar: `مرحبًا يا ${firstName}! 💙 أنا ميدي، مساعدك في ميدي مايند. كيف يمكنني مساعدتك اليوم؟`,
+    },
+
+    ISLAMIC_GREETING: {
+      en: `Wa Alaikum Assalam Wa Rahmatullahi Wa Barakatuh, ${firstName}! 💙 How can I help you today?`,
+      ar: `وعليكم السلام ورحمة الله وبركاته يا ${firstName}! 💙 كيف يمكنني مساعدتك اليوم؟`,
+    },
+
+    GOOD_MORNING: {
+      en: `Good morning, ${firstName}! ☀️ Wishing you a lovely day. How can I help you?`,
+      ar: `صباح النور يا ${firstName}! ☀️ أتمنى لك يومًا جميلًا. كيف يمكنني مساعدتك؟`,
+    },
+
+    GOOD_AFTERNOON: {
+      en: `Good afternoon, ${firstName}! 💙 How can I help you today?`,
+      ar: `طاب نهارك يا ${firstName}! 💙 كيف يمكنني مساعدتك اليوم؟`,
+    },
+
+    GOOD_EVENING: {
+      en: `Good evening, ${firstName}! 🌷 How can I help you?`,
+      ar: `مساء النور يا ${firstName}! 🌷 كيف يمكنني مساعدتك؟`,
+    },
+
+    GOOD_NIGHT: {
+      en: `Good night, ${firstName}! 🌙 Wishing you a peaceful rest.`,
+      ar: `ليلة سعيدة يا ${firstName}! 🌙 أتمنى لك نومًا هادئًا ومريحًا.`,
+    },
+
+    GOODBYE: {
+      en: `Goodbye, ${firstName}! 💙 I'll be here whenever you need help with MediMind.`,
+      ar: `في أمان الله يا ${firstName}! 💙 أنا هنا متى ما احتجت إلى المساعدة في استخدام ميدي مايند.`,
+    },
+
+    THANK_YOU: {
+      en: `You're always welcome, ${firstName}! 💙`,
+      ar: `العفو يا ${firstName}! 💙 يسعدني دائمًا مساعدتك.`,
+    },
+
+    COMPLIMENT: {
+      en: `Thank you for your kind words, ${firstName}! 💙`,
+      ar: `شكرًا على كلماتك الجميلة يا ${firstName}! 💙`,
+    },
+
+    APOLOGY: {
+      en: `No worries, ${firstName}! How can I help you?`,
+      ar: `لا بأس يا ${firstName}! كيف يمكنني مساعدتك؟`,
+    },
+
+  };
+
+  return replies[intent]?.[language] || defaultReply;
+};
+
+
+const getChatbotLinkedPatientReply = async (
+  caregiverEmail,
+  intent,
+  language
+) => {
+  const isArabic = language === "ar";
+
+  // Retrieve only accepted patient connections.
+  const links = await CaregiverLinkModel.find({
+    caregiverEmail,
+    status: "Accepted",
+  })
+    .select("patientEmail")
+    .lean();
+
+  const patientEmails = [
+    ...new Set(
+      links.map((link) => link.patientEmail)
+        .filter(Boolean)
+    ),
+  ];
+
+  const patients = await UserModel.find({
+    email: { $in: patientEmails },
+    role: "patient",
+  })
+    .select("name email")
+    .lean();
+
+  if (!patients.length) {
+    return isArabic
+      ? "لا يوجد مريض مرتبط بحسابك حاليًا. يمكنك إدارة طلبات الارتباط من لوحة تحكم مقدم الرعاية."
+      : "You do not currently have any linked patients. You can manage connection requests through your Caregiver Dashboard.";
+  }
+
+  // Return actual patient names and count.
+  if (intent === "LINKED_PATIENTS") {
+    const names = patients
+      .map((patient) => `• ${patient.name}`)
+      .join("\n");
+
+    return isArabic
+      ? `عدد المرضى المرتبطين بحسابك: ${patients.length}\n\n${names}\n\nحالة الارتباط: نشط. 💙`
+      : `Number of linked patients: ${patients.length}\n\n${names}\n\nConnection status: Active. 💙`;
+  }
+
+  // MediMind supports one-to-one caregiver linking.
+  if (patients.length !== 1) {
+    return isArabic
+      ? "يرجى مراجعة ارتباطات المرضى من لوحة التحكم."
+      : "Please review your patient connections through your dashboard.";
+  }
+
+  const patient = patients[0];
+
+  // Retrieve today's recorded doses.
+  const doses = await getChatbotTodayDoses(
+    patient.email
+  );
+
+  // Verify that the connection remains accepted.
+  const activeLink = await CaregiverLinkModel.exists({
+    caregiverEmail,
+    patientEmail: patient.email,
+    status: "Accepted",
+  });
+
+  if (!activeLink) {
+    return isArabic
+      ? "لم يعد هذا المريض مرتبطًا بحسابك."
+      : "This patient is no longer linked to your account.";
+  }
+
+  const formatDose = (dose) =>
+    isArabic
+      ? `• ${dose.medicationName}\nالجرعة المسجلة: ${dose.dosage}\nالموعد: ${dose.scheduledTime}`
+      : `• ${dose.medicationName}\nRecorded dosage: ${dose.dosage}\nTime: ${dose.scheduledTime}`;
+
+  // Patient's missed doses.
+  if (intent === "PATIENT_MISSED_DOSES") {
+    const missed = doses.filter(
+      (dose) => dose.status === "Missed"
+    );
+
+    if (!missed.length) {
+      return isArabic
+        ? `لا توجد جرعات مسجلة كفائتة لدى ${patient.name} اليوم. 💙`
+        : `${patient.name} has no doses recorded as missed today. 💙`;
+    }
+
+    return (
+      (isArabic
+        ? `المريض: ${patient.name}\nعدد الجرعات المسجلة كفائتة اليوم: ${missed.length}`
+        : `Patient: ${patient.name}\nDoses recorded as missed today: ${missed.length}`) +
+      "\n\n" +
+      missed.map(formatDose).join("\n\n") +
+      "\n\n" +
+      (isArabic
+        ? "يرجى استشارة الطبيب أو الصيدلي إذا لم تكن متأكدًا من كيفية التعامل مع الجرعات الفائتة."
+        : "Consult a doctor or pharmacist if you are unsure what to do about missed doses.")
+    );
+  }
+
+  // Patient's next scheduled dose today.
+  if (intent === "PATIENT_NEXT_DOSE") {
+    const currentTime =
+      new Intl.DateTimeFormat("en-GB", {
+        timeZone: "Asia/Muscat",
+        hour: "2-digit",
+        minute: "2-digit",
+        hourCycle: "h23",
+      }).format(new Date());
+
+    const upcoming = doses
+      .filter(
+        (dose) =>
+          dose.status === "Upcoming" &&
+          dose.scheduledTime >= currentTime
+      )
+      .sort((a, b) =>
+        a.scheduledTime.localeCompare(
+          b.scheduledTime
+        )
+      );
+
+    if (!upcoming.length) {
+      return isArabic
+        ? `لا توجد جرعات قادمة مسجلة لدى ${patient.name} اليوم.`
+        : `${patient.name} has no upcoming doses in today's records.`;
+    }
+
+    const nextTime = upcoming[0].scheduledTime;
+
+    const nextDoses = upcoming.filter(
+      (dose) => dose.scheduledTime === nextTime
+    );
+
+    return (
+      (isArabic
+        ? `المريض: ${patient.name}\nموعد الجرعة القادمة: ${nextTime}`
+        : `Patient: ${patient.name}\nNext scheduled dose time: ${nextTime}`) +
+      "\n\n" +
+      nextDoses.map(formatDose).join("\n\n")
+    );
+  }
+
+  return isArabic
+    ? "يرجى مراجعة لوحة التحكم."
+    : "Please check your dashboard.";
+};
+
+app.post("/ml/chatbot", async (req, res) => {
+  try {
+    const {
+      message,
+      language = "en",
+      role,
+    } = req.body || {};
+
+    // Validate the user's message.
     if (
       typeof message !== "string" ||
       !message.trim() ||
@@ -8242,41 +8945,248 @@ app.post("/ml/chatbot", (req, res) => {
       });
     }
 
+    // Automatically detect the message language.
     const selectedLanguage =
-      language === "ar" ? "ar" : "en";
+      /\p{Script=Arabic}/u.test(message)
+        ? "ar"
+        : /[a-zA-Z]/.test(message)
+          ? "en"
+          : language === "ar"
+            ? "ar"
+            : "en";
 
+    const isArabic = selectedLanguage === "ar";
+
+    // Role is used for general guidance only.
+    // It must not authorize access to personal records.
     const selectedRole =
       role === "caregiver" ? "caregiver" : "patient";
 
+    // Identify the user's intention.
     const result = predictChatbotIntent(message);
+
+   const caregiverDynamicIntents = [
+  "LINKED_PATIENTS",
+  "PATIENT_MISSED_DOSES",
+  "PATIENT_NEXT_DOSE",
+];
+
+const dynamicIntents = [
+  "NEXT_DOSE",
+  "TODAY_MEDICATIONS",
+  "REMAINING_DOSES",
+  "MISSED_DOSES",
+  "CAREGIVER_STATUS",
+  ...caregiverDynamicIntents,
+];
+
+    // Handle uncertain predictions.
+    if (result.needsConfirmation) {
+      return res.json({
+        success: true,
+        intent: "UNKNOWN",
+        suggestedIntent: result.suggestedIntent,
+        needsConfirmation: true,
+        score: result.score,
+        language: selectedLanguage,
+
+        reply: isArabic
+          ? "لم أفهم سؤالك بشكل كافٍ. هل يمكنك توضيح ما تحتاج إليه؟ يمكنك سؤالي عن أدويتك أو جدول الجرعات أو خصائص ميدي مايند."
+          : "I'm not quite sure what you mean. Could you tell me a little more? You can ask me about your medications, schedule, or MediMind features.",
+      });
+    }
+
+  
+    // Dynamic personalized responses.
+    if (dynamicIntents.includes(result.intent)) {
+
+      res.set("Cache-Control", "no-store");
+
+      // Verify the signed-in user's identity.
+      const authenticatedUser =
+        await getAuthenticatedChatbotUser(req);
+
+      if (!authenticatedUser) {
+        return res.status(401).json({
+          success: false,
+          intent: result.intent,
+          language: selectedLanguage,
+          reply: isArabic
+            ? "يرجى تسجيل الخروج ثم تسجيل الدخول مرة أخرى حتى أتمكن من عرض معلوماتك الشخصية بأمان."
+            : "Please log out and log in again so I can securely access your personal records.",
+        });
+      }
+
+      // Personalized caregiver responses.
+if (
+  caregiverDynamicIntents.includes(result.intent)
+) {
+  if (authenticatedUser.role !== "caregiver") {
+    return res.json({
+      success: true,
+      intent: result.intent,
+      language: selectedLanguage,
+      reply: isArabic
+        ? "هذه الميزة مخصصة لحسابات مقدمي الرعاية."
+        : "This feature is available for caregiver accounts.",
+    });
+  }
+
+  const reply = await getChatbotLinkedPatientReply(
+    authenticatedUser.email,
+    result.intent,
+    selectedLanguage
+  );
+
+  return res.json({
+    success: true,
+    intent: result.intent,
+    score: result.score,
+    language: selectedLanguage,
+    source: "database",
+    reply,
+  });
+}
+
+      // Personal medication records are patient-only.
+      if (authenticatedUser.role !== "patient") {
+        return res.json({
+          success: true,
+          intent: result.intent,
+          language: selectedLanguage,
+          reply: isArabic
+            ? "هذه الميزة مخصصة لحسابات المرضى. يمكنك متابعة المريض المرتبط بك من لوحة تحكم مقدم الرعاية."
+            : "This feature is available for patient accounts. You can view your linked patient through the caregiver dashboard.",
+        });
+      }
+
+
+if (result.intent === "CAREGIVER_STATUS") {
+
+  const reply = await getChatbotCaregiverReply(
+    authenticatedUser.email,
+    selectedLanguage
+  );
+
+  return res.json({
+    success: true,
+    intent: result.intent,
+    score: result.score,
+    language: selectedLanguage,
+    source: "database",
+    reply,
+  });
+}
+
+
+const supportedMedicationIntents = [
+  "NEXT_DOSE",
+  "TODAY_MEDICATIONS",
+  "REMAINING_DOSES",
+  "MISSED_DOSES",
+];
+
+      if (
+        supportedMedicationIntents.includes(
+          result.intent
+        )
+      ) {
+        // Retrieve only the authenticated patient's records.
+        const doses = await getChatbotTodayDoses(
+          authenticatedUser.email
+        );
+
+        const reply = getChatbotMedicationReply(
+          result.intent,
+          doses,
+          selectedLanguage
+        );
+
+        return res.json({
+          success: true,
+          intent: result.intent,
+          score: result.score,
+          language: selectedLanguage,
+          source: "database",
+          reply,
+        });
+      }
+
+
+      return res.json({
+        success: true,
+        intent: result.intent,
+        language: selectedLanguage,
+        reply: isArabic
+          ? "يمكنك مراجعة هذه المعلومات من لوحة التحكم الخاصة بك."
+          : "You can review this information in your dashboard.",
+      });
+    }
+
 
     const answer = chatbotAnswers[result.intent];
 
-    const supportedForRole =
-      answer?.roles.includes(selectedRole);
-
+    // Handle unsupported or unrelated questions.
     if (
       result.intent === "UNKNOWN" ||
       !answer ||
-      !supportedForRole
+      !answer.roles.includes(selectedRole)
     ) {
       return res.json({
         success: true,
         intent: "UNKNOWN",
         score: result.score,
-        reply:
-          selectedLanguage === "ar"
-            ? "عذرًا، لم أفهم سؤالك بشكل كافٍ. يمكنك سؤالي عن كيفية استخدام صفحات وميزات MediMind."
-            : "Sorry, I couldn't understand your question well enough. You can ask me how to use MediMind's pages and features.",
+        language: selectedLanguage,
+
+       reply: isArabic
+  ? "عذرًا، لم أفهم سؤالك بشكل كافٍ. هل يمكنك إعادة صياغته؟ يمكنني مساعدتك في استخدام ميدي مايند وعرض المعلومات المسموح لك بالاطلاع عليها."
+  : "Sorry, I didn't quite understand your question. Could you rephrase it? I can help you use MediMind and access information you are authorized to view.",
       });
     }
 
-    return res.json({
-      success: true,
-      intent: result.intent,
-      score: result.score,
-      reply: answer[selectedLanguage],
-    });
+
+const personalIntents = [
+  "GREETING",
+  "ISLAMIC_GREETING",
+  "GOOD_MORNING",
+  "GOOD_AFTERNOON",
+  "GOOD_EVENING",
+  "GOOD_NIGHT",
+  "GOODBYE",
+  "THANK_YOU",
+  "COMPLIMENT",
+  "APOLOGY",
+];
+
+let reply = answer[selectedLanguage];
+
+if (personalIntents.includes(result.intent)) {
+
+  const authenticatedUser =
+    await getAuthenticatedChatbotUser(req);
+
+  if (authenticatedUser) {
+
+    res.set("Cache-Control", "no-store");
+
+    reply = getPersonalizedChatbotReply(
+      result.intent,
+      selectedLanguage,
+      authenticatedUser.name,
+      reply
+    );
+  }
+}
+
+return res.json({
+  success: true,
+  intent: result.intent,
+  score: result.score,
+  source: result.source,
+  language: selectedLanguage,
+  reply,
+});
+
 
   } catch (error) {
     console.error("MediMind Chatbot error:", error);
@@ -8287,6 +9197,7 @@ app.post("/ml/chatbot", (req, res) => {
     });
   }
 });
+
 
 
 app.post("/ml/classify-prescription", (req, res) => {
@@ -10020,8 +10931,7 @@ app.put("/admin/feedback/:feedbackId/status", async (req, res) => {
 
 
 
-const conStr = process.env.MONGO_URI
- 
+const conStr = "mongodb+srv://Sheikha:16S18247@cluster0.kru17mc.mongodb.net/MediMindDB"
 
 mongoose
   .connect(conStr)

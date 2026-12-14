@@ -87,21 +87,19 @@ export const UserSlice =
   },
 
       logout: (state) => {
-        state.user = {};
+  state.user = {};
 
-        localStorage.removeItem(
-          "medimindUser"
-        );
+  localStorage.removeItem("medimindUser");
 
-        sessionStorage.removeItem(
-          "medimindUser"
-        );
+  sessionStorage.removeItem("medimindUser");
 
-        state.message = "";
-        state.isSuccess = false;
-        state.isError = false;
-        state.isLoading = false;
-      },
+  sessionStorage.removeItem("medimindChatbotToken");
+
+  state.message = "";
+  state.isSuccess = false;
+  state.isError = false;
+  state.isLoading = false;
+},
 
       updateUser: (
         state,
@@ -212,6 +210,19 @@ export const UserSlice =
               state.user =
                 action.payload.user;
 
+sessionStorage.removeItem("medimindChatbotToken");
+
+if (action.payload.chatbotToken) {
+  sessionStorage.setItem(
+    "medimindChatbotToken",
+    JSON.stringify({
+      token: action.payload.chatbotToken,
+      userId: String(action.payload.user._id),
+    })
+  );
+}
+
+
               if (
                 action.payload
                   .rememberMe
@@ -248,6 +259,7 @@ export const UserSlice =
                 false;
             } else {
               state.user = {};
+              sessionStorage.removeItem("medimindChatbotToken");
 
               localStorage.removeItem(
                 "medimindUser"
@@ -279,6 +291,7 @@ export const UserSlice =
               true;
 
             state.user = {};
+            sessionStorage.removeItem("medimindChatbotToken");
 
             localStorage.removeItem(
               "medimindUser"
@@ -292,10 +305,44 @@ export const UserSlice =
     },
   });
 
+
 export const {
-  logout,
+  logout: clearLocalUser,
   updateUser,
   clearUserMessage,
 } = UserSlice.actions;
+
+
+// Logout and revoke the chatbot session.
+export const logout = () => (dispatch) => {
+  let token = null;
+
+  try {
+    const session = JSON.parse(
+      sessionStorage.getItem("medimindChatbotToken")
+    );
+
+    token = session?.token;
+  } catch {
+    token = null;
+  }
+
+  dispatch(clearLocalUser());
+
+  if (token) {
+    return axios.post(
+      "http://localhost:3002/ml/chatbot/logout",
+      {},
+      {
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      }
+    ).catch(() => {
+      console.warn("Unable to revoke chatbot session.");
+    });
+  }
+};
+
 
 export default UserSlice.reducer;

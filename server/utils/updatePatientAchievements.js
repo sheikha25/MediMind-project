@@ -1,18 +1,24 @@
-
 import UserModel from "../models/Users.js";
 import DoseRecordModel from "../models/DoseRecordModel.js";
 import MedicationModel from "../models/Medications.js";
 import AchievementModel from "../models/AchievementModel.js";
 import { calculateAchievementProgress } from "./calculateAchievementProgress.js";
 
-// Get today's date in Oman.
-const getOmanDate = () => {
-  const parts = new Intl.DateTimeFormat("en-GB", {
-    timeZone: "Asia/Muscat",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).formatToParts(new Date());
+const omanDateFormatter = new Intl.DateTimeFormat("en-GB", {
+  timeZone: "Asia/Muscat",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
+
+const getOmanDateFromTimestamp = (value) => {
+  if (!value) return null;
+
+  const date = new Date(value);
+
+  if (Number.isNaN(date.getTime())) return null;
+
+  const parts = omanDateFormatter.formatToParts(date);
 
   const get = (type) =>
     parts.find((part) => part.type === type)?.value;
@@ -26,110 +32,99 @@ export const updatePatientAchievements = async (
   const patient = await UserModel.findOne({
     email: patientEmail,
     role: "patient",
-  }).select("_id");
+  })
+    .select("_id")
+    .lean();
 
   if (!patient) {
     throw new Error("Patient not found.");
   }
 
+  // Run independent database queries together.
+  const [doses, medications, previouslySaved] =
+    await Promise.all([
+      DoseRecordModel.find({
+        userEmail: patientEmail,
+      })
+        .select(
+          "medicationId scheduledDate scheduledTime status"
+        )
+        .lean(),
 
-  // Read medication history, including the medication IDs
-  // needed to calculate treatment completion.
-  const doses = await DoseRecordModel.find({
-    userEmail: patientEmail,
-  })
-    .select(
-      "medicationId scheduledDate scheduledTime status"
-    )
-    .lean();
+      MedicationModel.find({
+        userEmail: patientEmail,
+      })
+        .select(
+          "_id medicationName startDate endDate isActive frequency weeklyDay reminderTimes"
+        )
+        .lean(),
 
-  // Retrieve medication plans for course-based achievements.
-  const medications = await MedicationModel.find({
-    userEmail: patientEmail,
-  })
-    .select(
-      "_id medicationName startDate endDate isActive frequency weeklyDay reminderTimes"
-    )
-    .lean();
+      AchievementModel.find({
+        patientId: patient._id,
+      })
+        .select("badgeId unlockedAt")
+        .lean(),
+    ]);
 
-  // Calculate progress using Oman local date.
+  // Calculate achievement progress using Oman local date.
   const progress = calculateAchievementProgress(
     doses,
-    getOmanDate(),
+    getOmanDateFromTimestamp(new Date()),
     medications
   );
 
-
-
-
-  // Check achievements already saved before awarding new ones.
-const previouslySaved = await AchievementModel.find({
-  patientId: patient._id,
-})
-  .select("badgeId unlockedAt")
-  .lean();
-
-const previousBadgeIds = new Set(
-  previouslySaved.map((badge) => badge.badgeId)
-);
-
-
-const medicationMasterRecord = previouslySaved.find(
-  (badge) => badge.badgeId === "medication_master"
-);
-
-const medicationMasterUnlockedAt =
-  medicationMasterRecord?.unlockedAt || null;
-
-  
-const getOmanDateFromTimestamp = (value) => {
-  if (!value) return null;
-
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return null;
-
-  const parts = new Intl.DateTimeFormat("en-GB", {
-    timeZone: "Asia/Muscat",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).formatToParts(date);
-
-  const part = (type) =>
-    parts.find((item) => item.type === type)?.value;
-
-  return `${part("year")}-${part("month")}-${part("day")}`;
-};
-
-const masterUnlockDate = getOmanDateFromTimestamp(
-  medicationMasterUnlockedAt
-);
-
-const hasNewGoldenMilestone =
-  Boolean(masterUnlockDate) &&
-  (progress.metrics.goldenMilestoneDates || []).some(
-    (date) => date > masterUnlockDate
+  const previousBadgeIds = new Set(
+    previouslySaved.map((badge) => badge.badgeId)
   );
 
-const unlocked = progress.achievements.filter((badge) => {
-  if (!badge.unlocked) return false;
+  // Check whether Medication Master was previously earned.
+  const hadMedicationMaster =
+    previousBadgeIds.has("medication_master");
 
-  // Golden Shield requires Medication Master
-  // to have been saved in an earlier evaluation.
-
-if (badge.id === "dedication_legend") {
-  return (
-    hadMedicationMaster &&
-    hasNewGoldenMilestone
+  const medicationMasterRecord = previouslySaved.find(
+    (badge) => badge.badgeId === "medication_master"
   );
-}
 
-  return true;
-});
+  const masterUnlockDate = getOmanDateFromTimestamp(
+    medicationMasterRecord?.unlockedAt
+  );
 
-  if (unlocked.length > 0) {
+  const hasNewGoldenMilestone =
+    Boolean(masterUnlockDate) &&
+    (progress.metrics.goldenMilestoneDates || []).some(
+      (date) => date > masterUnlockDate
+    );
+
+  // Award only badges that have not already been saved.
+  const toAward = progress.achievements.filter(
+    (badge) => {
+      if (
+        !badge.unlocked ||
+        previousBadgeIds.has(badge.id)
+      ) {
+        return false;
+      }
+
+      // Preserve Golden Shield requirements.
+      if (badge.id === "dedication_legend") {
+        return (
+          hadMedicationMaster &&
+          hasNewGoldenMilestone
+        );
+      }
+
+      return true;
+    }
+  );
+
+  let savedBadges = previouslySaved;
+
+  // Write to the database only when new badges are earned.
+  if (toAward.length > 0) {
+    const unlockedAt = new Date();
+
     await AchievementModel.bulkWrite(
-      unlocked.map((badge) => ({
+      toAward.map((badge) => ({
         updateOne: {
           filter: {
             patientId: patient._id,
@@ -139,56 +134,55 @@ if (badge.id === "dedication_legend") {
             $setOnInsert: {
               patientId: patient._id,
               badgeId: badge.id,
-              unlockedAt: new Date(),
+              unlockedAt,
             },
           },
           upsert: true,
         },
       }))
     );
+
+    savedBadges = await AchievementModel.find({
+      patientId: patient._id,
+    })
+      .select("badgeId unlockedAt")
+      .lean();
   }
 
+  const savedById = new Map(
+    savedBadges.map((badge) => [
+      badge.badgeId,
+      badge,
+    ])
+  );
+
   // Previously earned badges remain unlocked.
-  const savedBadges = await AchievementModel.find({
-    patientId: patient._id,
-  }).lean();
-
-  const savedBadgeIds = new Set(
-    savedBadges.map((badge) => badge.badgeId)
-  );
-
   const achievements = progress.achievements.map(
-    (badge) => {
-      const saved = savedBadges.find(
-        (item) => item.badgeId === badge.id
-      );
-
-      return {
-        ...badge,
-        unlocked: savedBadgeIds.has(badge.id),
-        unlockedAt: saved?.unlockedAt || null,
-      };
-    }
+    (badge) => ({
+      ...badge,
+      unlocked: savedById.has(badge.id),
+      unlockedAt:
+        savedById.get(badge.id)?.unlockedAt || null,
+    })
   );
 
+  const newlyUnlocked = achievements.filter(
+    (badge) =>
+      badge.unlocked &&
+      !previousBadgeIds.has(badge.id)
+  );
 
-const newlyUnlocked = achievements.filter(
-  (badge) =>
-    badge.unlocked &&
-    !previousBadgeIds.has(badge.id)
-);
+  return {
+    metrics: progress.metrics,
 
-return {
-  metrics: progress.metrics,
+    earnedBadges: achievements.filter(
+      (badge) => badge.unlocked
+    ).length,
 
-  earnedBadges: achievements.filter(
-    (badge) => badge.unlocked
-  ).length,
+    totalBadges: achievements.length,
 
-  totalBadges: achievements.length,
+    achievements,
 
-  achievements,
-
-  newlyUnlocked,
-};
+    newlyUnlocked,
+  };
 };
