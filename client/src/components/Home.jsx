@@ -17,7 +17,6 @@ import { useNavigate } from "react-router-dom";
 import Footer from "./Footer";
 import Header from "./Header";
 import AchievementGallery from "./AchievementGallery";
-import AchievementCelebration from "./AchievementCelebration";
 import {
   Pill,
   CalendarCheck2,
@@ -131,6 +130,28 @@ const t = (english, arabic) =>
 
   const navigate = useNavigate();
 const [achievements, setAchievements] = useState([]);
+useEffect(() => {
+  const syncAchievements = (event) => {
+    if (
+      event.detail.email ===
+      user?.email?.trim().toLowerCase()
+    ) {
+      setAchievements(event.detail.achievements);
+    }
+  };
+
+  window.addEventListener(
+    "medimind-achievements-updated",
+    syncAchievements
+  );
+
+  return () => {
+    window.removeEventListener(
+      "medimind-achievements-updated",
+      syncAchievements
+    );
+  };
+}, [user?.email]);
 const [gamificationEnabled, setGamificationEnabled] = useState(true);
 const gamificationKey = user?.email
   ? `medimindGamification:${user.email.trim().toLowerCase()}`
@@ -177,7 +198,13 @@ const [achievementQueue, setAchievementQueue] = useState([]);
 
 
 const [journeyEnabled, setJourneyEnabled] = useState(false);
-
+console.warn("BADGE DEBUG:", {
+  journeyEnabled,
+  gamificationEnabled,
+  featuredBadge: featuredBadge?.id,
+  featuredBadgeDesign: !!featuredBadgeDesign,
+  achievements: achievements.length
+});
 useEffect(() => {
   const syncJourney = () => {
     const email = user?.email?.trim().toLowerCase();
@@ -1706,17 +1733,6 @@ body.dark-theme .patient-home-page .medication-dosage,
 
 {/* ACHIEVEMENT CELEBRATION */}
      
-<AchievementCelebration
-  achievement={
-    journeyEnabled ? achievementQueue[0] || null : null
-  }
-  language={language}
-  onClose={() =>
-    setAchievementQueue((current) =>
-      current.slice(1)
-    )
-  }
-/>
 
 <CaregiverChat
   isOpen={chatOpen}

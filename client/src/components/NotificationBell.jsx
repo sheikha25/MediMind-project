@@ -26,6 +26,32 @@ import {
   filterUnreadSmartNotifications,
 } from "../utils/smartNotificationManager";
 import notificationSound from "../assets/soft_chime.wav";
+const playNotificationOnce = (email, type, ids, volume, enabled = true) => {
+  if (!email) return;
+
+  const key = `medimind-notification-sound-${email}-${type}`;
+
+  const saved = sessionStorage.getItem(key);
+
+  const seen = new Set(JSON.parse(saved || "[]"));
+
+  const hasNew = ids.some((id) => !seen.has(String(id)));
+
+  ids.forEach((id) => seen.add(String(id)));
+
+  sessionStorage.setItem(key, JSON.stringify([...seen]));
+
+  if (
+    saved !== null &&
+    hasNew &&
+    enabled &&
+    localStorage.getItem("medimindSoundMuted") !== "true"
+  ) {
+    const audio = new Audio(notificationSound);
+    audio.volume = volume;
+    audio.play().catch(console.warn);
+  }
+};
 const NotificationBell = () => {
 
   const user = useSelector(
@@ -261,147 +287,13 @@ await fetchDoseNotifications();
   }, [readStorageKey]);
 
   
-useEffect(() => {
-  if (!user?.email || user?.role !== "patient") {
-    previousConnectionIds.current = null;
-    return;
-  }
 
-  const currentIds = connectionResults
-    .filter(
-      (request) =>
-        !readConnectionIds.includes(String(request._id))
-    )
-    .map((request) => String(request._id));
-
-  // First load: remember existing notifications without playing sound.
-  if (previousConnectionIds.current === null) {
-    previousConnectionIds.current = currentIds;
-    return;
-  }
-
-  const hasNewNotification = currentIds.some(
-    (id) => !previousConnectionIds.current.includes(id)
-  );
-
-  previousConnectionIds.current = currentIds;
-
-  if (
-  hasNewNotification &&
-  localStorage.getItem("medimindSoundMuted") !== "true"
-) {
-    const audio = new Audio(notificationSound);
-    audio.volume = 0.6;
-
-    audio.play().catch((error) => {
-      console.log("Notification sound blocked:", error);
-    });
-  }
-}, [connectionResults, readConnectionIds, user?.email, user?.role]);
-
-  const unreadConnectionResults = connectionResults.filter(
-    (request) => !readConnectionIds.includes(String(request._id))
-  );
+ 
 
   
-useEffect(() => {
-  if (
-    user?.role !== "patient" ||
-    user?.notificationsEnabled === false
-  ) {
-    previousDoseIds.current = null;
-    return;
-  }
-
-  const currentIds = doseNotifications.map(
-    (dose) => String(dose._id)
-  );
-
-  // Do not play sounds for notifications
-  // already present when the page first loads.
-  if (previousDoseIds.current === null) {
-    previousDoseIds.current = currentIds;
-    return;
-  }
-
-  const hasNewDoseNotification = currentIds.some(
-    (id) => !previousDoseIds.current.includes(id)
-  );
-
-  previousDoseIds.current = currentIds;
-
-  if (
-    hasNewDoseNotification &&
-    localStorage.getItem("medimindSoundMuted") !== "true"
-  ) {
-    const audio = new Audio(notificationSound);
-    audio.volume = 0.5;
-
-    audio.play().catch((error) => {
-      console.warn(
-        "Medication notification sound blocked:",
-        error
-      );
-    });
-  }
-}, [
-  doseNotifications,
-  user?.role,
-  user?.notificationsEnabled,
-  user?.email,
-]);
-
-
-useEffect(() => {
-  if (!user?.email || user?.role !== "patient") {
-    previousSmartIds.current = {
-      email: null,
-      seen: new Set(),
-    };
-    return;
-  }
-
-  const currentIds = smartNotifications.map(
-    (item) => item.id
-  );
-
-  if (previousSmartIds.current.email !== user.email) {
-    previousSmartIds.current = {
-      email: user.email,
-      seen: new Set(),
-    };
-    return;
-  }
-
-  const seen = previousSmartIds.current.seen;
-
-  const hasNewNotification = currentIds.some(
-    (id) => !seen.has(id)
-  );
-
-  currentIds.forEach((id) => seen.add(id));
-
-  if (
-    hasNewNotification &&
-    user.notificationsEnabled !== false &&
-    localStorage.getItem("medimindSoundMuted") !== "true"
-  ) {
-    const audio = new Audio(notificationSound);
-    audio.volume = 0.5;
-
-    audio.play().catch((error) => {
-      console.warn(
-        "Smart notification sound blocked:",
-        error
-      );
-    });
-  }
-}, [
-  smartNotifications,
-  user?.email,
-  user?.role,
-  user?.notificationsEnabled,
-]);
+const unreadConnectionResults = connectionResults.filter(
+  (request) => !readConnectionIds.includes(String(request._id))
+);
 
   const markConnectionAsRead = (requestId) => {
     const updated = [
@@ -435,7 +327,17 @@ useEffect(() => {
         `http://localhost:3002/patient/connection-request-results/${encodeURIComponent(user.email)}`
       );
 
-      setConnectionResults(response.data?.requests || []);
+      const requests = response.data?.requests || [];
+
+playNotificationOnce(
+  user.email,
+  "connection",
+  requests.map((request) => request._id),
+  0.6
+);
+
+setConnectionResults(requests);
+
     } catch (error) {
       console.error("Connection results error:", error);
     }
@@ -651,10 +553,17 @@ await axios.post(
           response.data
         );
 
-        setDoseNotifications(
-          response.data
-            ?.notifications || []
-        );
+       const doses = response.data?.notifications || [];
+
+playNotificationOnce(
+  user.email,
+  "dose",
+  doses.map((dose) => dose._id),
+  0.5,
+  user.notificationsEnabled !== false
+);
+
+setDoseNotifications(doses);
 
         const managedSmartNotifications =
   manageSmartNotifications(
@@ -663,12 +572,22 @@ await axios.post(
     date
   );
 
-setSmartNotifications(
+const unreadSmartNotifications =
   filterUnreadSmartNotifications(
     managedSmartNotifications,
     user.email
-  )
+  );
+
+playNotificationOnce(
+  user.email,
+  "smart",
+  unreadSmartNotifications.map((item) => item.id),
+  0.5,
+  user.notificationsEnabled !== false
 );
+
+setSmartNotifications(unreadSmartNotifications);
+
       } catch (error) {
         console.error(
           "Dose notification fetch error:",

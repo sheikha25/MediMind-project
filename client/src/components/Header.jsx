@@ -115,12 +115,22 @@ const Header = () => {
     ? `medimindGamification:${user.email.trim().toLowerCase()}`
     : null;
 
-  useEffect(() => {
-    const syncGamification = () => {
-      setGamificationEnabled(
-        !gamificationKey || localStorage.getItem(gamificationKey) !== "false"
-      );
-    };
+useEffect(() => {
+  const syncGamification = () => {
+    const email = user?.email?.trim().toLowerCase();
+
+    const joined =
+      localStorage.getItem(
+        `medimindAchievementJourney:${email}`
+      ) === "joined";
+
+    const enabled =
+      localStorage.getItem(
+        `medimindGamification:${email}`
+      ) !== "false";
+
+    setGamificationEnabled(!!email && joined && enabled);
+  };
 
     syncGamification();
     window.addEventListener("medimind-gamification-change", syncGamification);

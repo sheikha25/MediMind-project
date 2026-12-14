@@ -1,5 +1,8 @@
 import { useEffect, useState } from "react";
-import axios from "axios";
+import {
+  getCachedAchievements,
+  fetchAchievements,
+} from "./achievementData";
 import Header from "./Header";
 import { useSelector } from "react-redux";
 import {
@@ -84,14 +87,22 @@ const AchievementJourney = () => {
   const [language, setLanguage] = useState(
     () => localStorage.getItem("medimindLanguage") || "en"
   );
-  const [achievements, setAchievements] = useState([]);
-  const [metrics, setMetrics] = useState({});
-  const [loading, setLoading] = useState(true);
+  const [achievements, setAchievements] = useState(
+    () => getCachedAchievements(user?.email)?.achievements || []
+  );
+
+  const [metrics, setMetrics] = useState(
+    () => getCachedAchievements(user?.email)?.metrics || {}
+  );
+
+  const [loading, setLoading] = useState(
+    () => !getCachedAchievements(user?.email)
+  );
   const [error, setError] = useState("");
   const [selectedId, setSelectedId] = useState(null);
   const [enabled, setEnabled] = useState(true);
   const [journeyChoice, setJourneyChoice] = useState(null);
-const [showMemoryTricks, setShowMemoryTricks] = useState(false);
+  const [showMemoryTricks, setShowMemoryTricks] = useState(false);
 
   const isArabic = language === "ar";
   const t = (en, ar) => (isArabic ? ar : en);
@@ -99,17 +110,17 @@ const [showMemoryTricks, setShowMemoryTricks] = useState(false);
     ? `medimindGamification:${user.email.trim().toLowerCase()}`
     : null;
 
-    const journeyChoiceKey = user?.email
-  ? `medimindAchievementJourney:${user.email.trim().toLowerCase()}`
-  : null;
+  const journeyChoiceKey = user?.email
+    ? `medimindAchievementJourney:${user.email.trim().toLowerCase()}`
+    : null;
 
-useEffect(() => {
-  setJourneyChoice(
-    journeyChoiceKey
-      ? localStorage.getItem(journeyChoiceKey)
-      : null
-  );
-}, [journeyChoiceKey]);
+  useEffect(() => {
+    setJourneyChoice(
+      journeyChoiceKey
+        ? localStorage.getItem(journeyChoiceKey)
+        : null
+    );
+  }, [journeyChoiceKey]);
 
   useEffect(() => {
     const sync = () => setLanguage(localStorage.getItem("medimindLanguage") || "en");
@@ -124,76 +135,144 @@ useEffect(() => {
   }, []);
 
 
-useEffect(() => {
-  const syncAchievements = () => {
-    if (!preferenceKey || !journeyChoiceKey) {
-      setEnabled(false);
-      setJourneyChoice(null);
-      return;
-    }
+  useEffect(() => {
+    const syncAchievements = () => {
+      if (!preferenceKey || !journeyChoiceKey) {
+        setEnabled(false);
+        setJourneyChoice(null);
+        return;
+      }
 
-    const choice = localStorage.getItem(journeyChoiceKey);
-    const savedPreference = localStorage.getItem(preferenceKey);
+      const choice = localStorage.getItem(journeyChoiceKey);
+      const savedPreference = localStorage.getItem(preferenceKey);
 
-    setJourneyChoice(choice);
-    setEnabled(
-      choice === "joined" && savedPreference !== "false"
-    );
+      setJourneyChoice(choice);
+      setEnabled(
+        choice === "joined" && savedPreference !== "false"
+      );
 
-    // Close the tips if achievements were disabled.
-    if (choice !== "joined" || savedPreference === "false") {
-      setShowMemoryTricks(false);
-    }
-  };
+      // Close the tips if achievements were disabled.
+      if (choice !== "joined" || savedPreference === "false") {
+        setShowMemoryTricks(false);
+      }
+    };
 
-  syncAchievements();
+    syncAchievements();
 
-  window.addEventListener(
-    "medimind-gamification-change",
-    syncAchievements
-  );
-
-  window.addEventListener("storage", syncAchievements);
-
-  return () => {
-    window.removeEventListener(
+    window.addEventListener(
       "medimind-gamification-change",
       syncAchievements
     );
 
-    window.removeEventListener(
-      "storage",
-      syncAchievements
-    );
-  };
-}, [preferenceKey, journeyChoiceKey]);
+    window.addEventListener("storage", syncAchievements);
+
+    return () => {
+      window.removeEventListener(
+        "medimind-gamification-change",
+        syncAchievements
+      );
+
+      window.removeEventListener(
+        "storage",
+        syncAchievements
+      );
+    };
+  }, [preferenceKey, journeyChoiceKey]);
 
 
   useEffect(() => {
     let active = true;
-    setAchievements([]);
-    setMetrics({});
+    let receivedUpdate = false;
+
     setSelectedId(null);
     setError("");
+
     if (!user?.email) {
+      setAchievements([]);
+      setMetrics({});
       setLoading(false);
       return;
     }
-    setLoading(true);
-    axios.get(
-      `http://localhost:3002/patient/achievements/${encodeURIComponent(user.email)}`
-    ).then((response) => {
-      if (!active) return;
-      setAchievements(response.data?.achievements || []);
-      setMetrics(response.data?.metrics || {});
-    }).catch((err) => {
-      console.error("Achievement Journey error:", err);
-      if (active) setError("Unable to load achievements.");
-    }).finally(() => {
-      if (active) setLoading(false);
-    });
-    return () => { active = false; };
+
+    const email = user.email.trim().toLowerCase();
+
+    const cached = getCachedAchievements(email);
+
+    // Display cached achievements immediately.
+    setAchievements(cached?.achievements || []);
+    setMetrics(cached?.metrics || {});
+    setLoading(!cached);
+
+    const applyData = (data) => {
+      if (
+        !active ||
+        !Array.isArray(data?.achievements)
+      ) {
+        return;
+      }
+
+      setAchievements(data.achievements);
+      setMetrics(data.metrics || {});
+      setError("");
+      setLoading(false);
+    };
+
+    const syncAchievements = (event) => {
+      const data = event.detail;
+
+      if (
+        data?.email?.trim().toLowerCase() !== email ||
+        !Array.isArray(data.achievements) ||
+        !data.metrics
+      ) {
+        return;
+      }
+
+      receivedUpdate = true;
+      applyData(data);
+    };
+
+    window.addEventListener(
+      "medimind-achievements-updated",
+      syncAchievements
+    );
+
+    // Refresh silently in the background.
+    fetchAchievements(email)
+      .then((data) => {
+        if (!receivedUpdate) {
+          applyData(data);
+        }
+      })
+      .catch((error) => {
+        if (!active || receivedUpdate) return;
+
+        console.error(
+          "Achievement Journey error:",
+          error
+        );
+
+        if (!cached) {
+          setError("Unable to load achievements.");
+        }
+      })
+      .finally(() => {
+        if (active) {
+          setLoading(false);
+        }
+      });
+
+    return () => {
+      active = false;
+
+      window.removeEventListener(
+        "medimind-achievements-updated",
+        syncAchievements
+      );
+    };
   }, [user?.email]);
+
+
 
   const toggleGamification = (event) => {
     const next = event.target.checked;
@@ -205,47 +284,47 @@ useEffect(() => {
   };
 
 
-const saveJourneyChoice = (choice) => {
-  if (!journeyChoiceKey || !preferenceKey) return;
+  const saveJourneyChoice = (choice) => {
+    if (!journeyChoiceKey || !preferenceKey) return;
 
-  localStorage.setItem(journeyChoiceKey, choice);
-  localStorage.setItem(
-    preferenceKey,
-    String(choice === "joined")
-  );
+    localStorage.setItem(journeyChoiceKey, choice);
+    localStorage.setItem(
+      preferenceKey,
+      String(choice === "joined")
+    );
 
-  setJourneyChoice(choice);
-  setEnabled(choice === "joined");
-  setShowMemoryTricks(false);
+    setJourneyChoice(choice);
+    setEnabled(choice === "joined");
+    setShowMemoryTricks(false);
 
-  window.dispatchEvent(
-    new CustomEvent("medimind-gamification-change", {
-      detail: {
-        email: user?.email,
-        enabled: choice === "joined",
-      },
-    })
-  );
-};
+    window.dispatchEvent(
+      new CustomEvent("medimind-gamification-change", {
+        detail: {
+          email: user?.email,
+          enabled: choice === "joined",
+        },
+      })
+    );
+  };
 
-const handleJoinJourney = () => {
-  saveJourneyChoice("joined");
-};
+  const handleJoinJourney = () => {
+    saveJourneyChoice("joined");
+  };
 
-const handleDeclineJourney = () => {
-  saveJourneyChoice("declined");
-};
+  const handleDeclineJourney = () => {
+    saveJourneyChoice("declined");
+  };
 
 
   const earnedCount = achievements.filter((badge) => badge.unlocked).length;
-  
-const journeyBadges = achievements.filter(
-  (badge) => badge.id !== "monthly_champion"
-);
 
-const monthlyChampion = achievements.find(
-  (badge) => badge.id === "monthly_champion"
-);
+  const journeyBadges = achievements.filter(
+    (badge) => badge.id !== "monthly_champion"
+  );
+
+  const monthlyChampion = achievements.find(
+    (badge) => badge.id === "monthly_champion"
+  );
   const selectedBadge = achievements.find((badge) => badge.id === selectedId);
   const selectedDesign = selectedBadge
     ? badgeDesigns[selectedBadge.id] || badgeDesigns.little_healer
@@ -279,9 +358,9 @@ const monthlyChampion = achievements.find(
 
   return (
     <>
-    <Header />
-    <section className="mm-achievements" dir={isArabic ? "rtl" : "ltr"}>
-      <style>{`
+      <Header />
+      <section className="mm-achievements" dir={isArabic ? "rtl" : "ltr"}>
+        <style>{`
         .mm-achievements { --mm-ink:#253650; --mm-muted:#62748c; --mm-panel:#fff; --mm-soft:#f4f8fd; --mm-line:#dce6f2; color:var(--mm-ink); width:100%; }
         .mm-achievements .mm-container { max-width:1050px; margin:0 auto; padding:26px 20px 45px; border:1px solid var(--mm-line); border-radius:20px; background:var(--mm-panel); }
         .mm-achievements .mm-top { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:flex-start; gap:18px; }
@@ -335,284 +414,284 @@ const monthlyChampion = achievements.find(
         @media(prefers-reduced-motion:reduce) { .mm-achievements * { transition:none!important; } }
       `}</style>
 
-      <div className="mm-container">
-        <div className="mm-top">
-          <div>
-            <h2>{t("My Achievements", "إنجازاتي")}</h2>
-            <p style={{ margin: 0 }}>{t(
-              "Celebrate your progress in following your prescribed medication schedule.",
-              "احتفِ بتقدمك في الالتزام بجدول أدويتك الموصوف."
-            )}</p>
+        <div className="mm-container">
+          <div className="mm-top">
+            <div>
+              <h2>{t("My Achievements", "إنجازاتي")}</h2>
+              <p style={{ margin: 0 }}>{t(
+                "Celebrate your progress in following your prescribed medication schedule.",
+                "احتفِ بتقدمك في الالتزام بجدول أدويتك الموصوف."
+              )}</p>
+            </div>
+
+            {journeyChoice === "joined" && enabled && (
+              <button
+                type="button"
+                onClick={() => setShowMemoryTricks(true)}
+                style={{
+                  background: "#1769E8",
+                  color: "#fff",
+                  border: "none",
+                  borderRadius: "10px",
+                  padding: "11px 18px",
+                  cursor: "pointer",
+                  fontWeight: 600,
+                }}
+              >
+                💡 {t("Memory Tricks", "حيل للتذكّر")}
+              </button>
+            )}
+
           </div>
 
-{journeyChoice === "joined" && enabled && (
-  <button
-    type="button"
-    onClick={() => setShowMemoryTricks(true)}
-    style={{
-      background: "#1769E8",
-      color: "#fff",
-      border: "none",
-      borderRadius: "10px",
-      padding: "11px 18px",
-      cursor: "pointer",
-      fontWeight: 600,
-    }}
-  >
-    💡 {t("Memory Tricks", "حيل للتذكّر")}
-  </button>
-)}
 
-        </div>
+          {journeyChoice === null ? (
+            <AchievementOnboarding
+              language={language}
+              onJoin={handleJoinJourney}
+              onDecline={handleDeclineJourney}
+            />
+          ) : journeyChoice === "joined" &&
+            enabled &&
+            showMemoryTricks ? (
+            <AchievementOnboarding
+              key="memory-tricks"
+              language={language}
+              tipsOnly={true}
+              onClose={() => setShowMemoryTricks(false)}
+            />
+          ) : !enabled ? (
 
-       
-{journeyChoice === null ? (
-  <AchievementOnboarding
-    language={language}
-    onJoin={handleJoinJourney}
-    onDecline={handleDeclineJourney}
-  />
-) : journeyChoice === "joined" &&
-  enabled &&
-  showMemoryTricks ? (
-  <AchievementOnboarding
-    key="memory-tricks"
-    language={language}
-    tipsOnly={true}
-    onClose={() => setShowMemoryTricks(false)}
-  />
-) : !enabled ? (
 
-          
-<div className="mm-disabled">
-  <Trophy size={32} color="#729ACB" aria-hidden="true" />
+            <div className="mm-disabled">
+              <Trophy size={32} color="#729ACB" aria-hidden="true" />
 
-  <h3 style={{ marginTop: 10 }}>
-    {t(
-      "Achievements are hidden",
-      "الإنجازات مخفية"
-    )}
-  </h3>
+              <h3 style={{ marginTop: 10 }}>
+                {t(
+                  "Achievements are hidden",
+                  "الإنجازات مخفية"
+                )}
+              </h3>
 
-  <p>
-    {t(
-      "Your medication reminders and dose tracking continue as normal. You can enable achievements again from Settings.",
-      "ستستمر تذكيرات الأدوية وتسجيل الجرعات كالمعتاد. يمكنك تفعيل الإنجازات مجددًا من الإعدادات."
-    )}
-  </p>
-</div>
-
-        ) : loading ? (
-          <p role="status" style={{ marginTop: 24 }}>{t("Loading achievements...", "جارٍ تحميل الإنجازات...")}</p>
-        ) : error ? (
-          <p role="alert" style={{ marginTop: 24, color: "#d9534f" }}>{t(error, "تعذر تحميل الإنجازات.")}</p>
-        ) : (
-          <>
-            <div className="mm-stats">
-              <div className="mm-stat">
-                <div className="mm-stat-label"><TrendingUp size={16}/>{t("Adherence (completed days)", "الالتزام (الأيام المكتملة)")}</div>
-                <div className="mm-stat-number">{adherence.toFixed(0)}%</div>
-                <div className="mm-bar" role="progressbar" aria-label={t("Medication adherence", "نسبة الالتزام بالأدوية")} aria-valuenow={adherence} aria-valuemin={0} aria-valuemax={100}>
-                  <div className="mm-bar-fill" style={{ width: `${adherence}%` }}/>
-                </div>
-                <div className="mm-status">{metrics.completedTakenDoses || 0} / {metrics.scheduledDoses || 0} {t("scheduled doses taken", "جرعات مجدولة مأخوذة")}</div>
-              </div>
-              <div className="mm-stat">
-                <div className="mm-stat-label"><CalendarCheck2 size={16}/>{t("Current adherence streak", "سلسلة الالتزام الحالية")}</div>
-                <div className="mm-stat-number">{streak}</div>
-                <div className="mm-status">{t("successful scheduled days", "أيام علاجية مجدولة ناجحة")}</div>
-              </div>
-              <div className="mm-stat">
-                <div className="mm-stat-label"><Trophy size={16}/>{t("Achievements unlocked", "الإنجازات المكتسبة")}</div>
-                <div className="mm-stat-number">{earnedCount} / {achievements.length}</div>
-                <div className="mm-bar" role="progressbar" aria-label={t("Badge progress", "تقدم الشارات")} aria-valuenow={earnedCount} aria-valuemin={0} aria-valuemax={achievements.length}>
-                  <div className="mm-bar-fill" style={{ width: achievements.length ? `${earnedCount / achievements.length * 100}%` : "0%" }}/>
-                </div>
-              </div>
+              <p>
+                {t(
+                  "Your medication reminders and dose tracking continue as normal. You can enable achievements again from Settings.",
+                  "ستستمر تذكيرات الأدوية وتسجيل الجرعات كالمعتاد. يمكنك تفعيل الإنجازات مجددًا من الإعدادات."
+                )}
+              </p>
             </div>
 
-            <h3 className="mm-section-title">{t("Your achievement journey", "مسار إنجازاتك")}</h3>
-            
-<p style={{ marginTop: 0, lineHeight: 1.8 }}>
-  {t(
-    "Every milestone celebrates your progress. Explore each badge and discover how to earn it based on your medication journey.",
-    "كل محطة تحتفي بتقدمك. استكشف الشارات واكتشف كيف تحصل عليها خلال رحلتك مع أدويتك."
-  )}
-</p>
-
-            <div className="mm-path">
-              {journeyBadges.length === 5 && (
-                <svg
-                  className="mm-road"
-                 viewBox="0 0 100 970"
-                  preserveAspectRatio="none"
-                  aria-hidden="true"
-                >
-                  <path
-                    
-d="M 25 75
-   C 25 160, 75 175, 75 269
-   S 25 361, 25 463
-   S 75 555, 75 657
-   S 50 750, 50 855"
-                    fill="none"
-                    stroke="var(--mm-line)"
-                    strokeWidth="3"
-                    strokeLinecap="round"
-                    vectorEffect="non-scaling-stroke"
-                  />
-                  <path
-                    
-d="M 25 75
-   C 25 160, 75 175, 75 269
-   S 25 361, 25 463
-   S 75 555, 75 657
-   S 50 750, 50 855"
-                    fill="none"
-                    stroke="#81a9d6"
-                    strokeWidth="1.2"
-                    strokeDasharray="5 8"
-                    strokeLinecap="round"
-                    vectorEffect="non-scaling-stroke"
-                  />
-                </svg>
-              )}
-             {journeyBadges.map((badge, index) => {
-                const design = badgeDesigns[badge.id] || badgeDesigns.little_healer;
-                return (
-                  <div className="mm-stop" key={badge.id}>
-                    <button type="button" className="mm-badge-btn" onClick={() => setSelectedId(badge.id)} aria-label={isArabic ? badge.nameAr : badge.name}>
-                      <AchievementBadgeArt badge={badge} design={design} />
-                      <span className="mm-name">{isArabic ? badge.nameAr : badge.name}</span>
-                      <span className="mm-status">{badge.unlocked ? <><Check size={12}/> {t("Unlocked", "مكتسب")}</> : t("Locked", "مقفل")}</span>
-                    </button>
-
+          ) : loading ? (
+            <p role="status" style={{ marginTop: 24 }}>{t("Loading achievements...", "جارٍ تحميل الإنجازات...")}</p>
+          ) : error ? (
+            <p role="alert" style={{ marginTop: 24, color: "#d9534f" }}>{t(error, "تعذر تحميل الإنجازات.")}</p>
+          ) : (
+            <>
+              <div className="mm-stats">
+                <div className="mm-stat">
+                  <div className="mm-stat-label"><TrendingUp size={16} />{t("Adherence (completed days)", "الالتزام (الأيام المكتملة)")}</div>
+                  <div className="mm-stat-number">{adherence.toFixed(0)}%</div>
+                  <div className="mm-bar" role="progressbar" aria-label={t("Medication adherence", "نسبة الالتزام بالأدوية")} aria-valuenow={adherence} aria-valuemin={0} aria-valuemax={100}>
+                    <div className="mm-bar-fill" style={{ width: `${adherence}%` }} />
                   </div>
-                );
-              })}
-            </div>
-
-            
-{monthlyChampion && (
-  <div
-    
-style={{
-  marginTop: "40px",
-  marginBottom: "30px",
-  padding: "30px 24px 38px",
-  borderRadius: "20px",
-  border: "1px solid var(--mm-line)",
-  background: "var(--mm-soft)",
-  minHeight: "390px",
-  height: "auto",
-  display: "flex",
-  flexDirection: "column",
-  alignItems: "center",
-  textAlign: "center",
-  overflow: "visible",
-}}
-  >
-    <h3 className="mm-section-title">
-      {t("Special Milestones", "إنجازات استثنائية")}
-    </h3>
-
-    <p style={{ color: "var(--mm-muted)", lineHeight: 1.7 }}>
-      {t(
-        "Special achievements for patients following longer medication plans.",
-        "إنجازات خاصة للمرضى الذين يتابعون خططًا علاجية طويلة المدى."
-      )}
-    </p>
-
-    <button
-      type="button"
-      onClick={() => setSelectedId(monthlyChampion.id)}
-      style={{
-        display: "flex",
-        flexDirection: "column",
-        alignItems: "center",
-        gap: "9px",
-        margin: "20px auto 0",
-        padding: "12px",
-        background: "transparent",
-        border: "none",
-        color: "var(--mm-ink)",
-        cursor: "pointer",
-        font: "inherit",
-      }}
-    >
-      <AchievementBadgeArt
-        badge={monthlyChampion}
-        design={badgeDesigns.monthly_champion}
-      />
-
-      <strong style={{ fontSize: "18px" }}>
-        {isArabic
-          ? monthlyChampion.nameAr
-          : monthlyChampion.name}
-      </strong>
-
-      <span className="mm-status">
-        {monthlyChampion.unlocked
-          ? t("Unlocked", "مكتسب")
-          : t("Locked", "مقفل")}
-      </span>
-
-      <span style={{
-        color: "var(--mm-muted)",
-        fontSize: "14px",
-        textAlign: "center",
-      }}>
-        {t(
-          "View achievement details",
-          "عرض تفاصيل الإنجاز"
-        )}
-      </span>
-    </button>
-  </div>
-)}
-
-            {nextBadge && (
-              <div className="mm-next">
-                <strong>{t("Next achievement to explore", "الإنجاز التالي")}: {isArabic ? nextBadge.nameAr : nextBadge.name}</strong>
-                <p style={{ margin: "7px 0" }}>{isArabic ? nextBadge.descriptionAr : nextBadge.description}</p>
-                <span className="mm-status">{progressText(nextBadge)}</span>
-              </div>
-            )}
-            {!achievements.length && <p>{t("No achievement data available.", "لا تتوفر بيانات الإنجازات.")}</p>}
-
-            {selectedBadge && (
-              <div className="mm-overlay" onClick={() => setSelectedId(null)}>
-                <div className="mm-dialog" role="dialog" aria-modal="true" aria-label={isArabic ? selectedBadge.nameAr : selectedBadge.name} onClick={(event) => event.stopPropagation()}>
-                  <button type="button" className="mm-close" onClick={() => setSelectedId(null)} aria-label={t("Close", "إغلاق")}>×</button>
-                  <div className="mm-dialog-icon"><AchievementBadgeArt badge={selectedBadge} design={selectedDesign} /></div>
-                  <h3>{isArabic ? selectedBadge.nameAr : selectedBadge.name}</h3>
-                  <p>{isArabic ? selectedBadge.descriptionAr : selectedBadge.description}</p>
-                  <strong>{selectedBadge.unlocked ? t("Achievement unlocked", "تم فتح الإنجاز") : t("Not yet unlocked", "لم يُفتح بعد")}</strong>
-                  {selectedBadge.unlocked && selectedBadge.unlockedAt && <p>{t("Earned on", "تاريخ الإنجاز")}: {formatDate(selectedBadge.unlockedAt)}</p>}
-                  {!selectedBadge.unlocked && (
-                    <>
-                     {![
-  "adherenceQualified",
-  "monthlyQualified",
-  "courseOrLongTermQualified"
-].includes(selectedBadge.metric) && (
-  <p>{progressText(selectedBadge)}</p>
-)}
-                      <div className="mm-bar"><div className="mm-bar-fill" style={{ width: `${progressValue(selectedBadge)}%` }}/></div>
-                      <p style={{ fontSize: 13 }}>{t(
-                        "Follow your prescribed schedule. Never take extra medication to earn an achievement.",
-                        "اتبع جدول العلاج الموصوف. لا تتناول جرعات إضافية للحصول على إنجاز."
-                      )}</p>
-                    </>
-                  )}
-                  <button type="button" className="mm-action" onClick={() => setSelectedId(null)}>{t("Close", "إغلاق")}</button>
+                  <div className="mm-status">{metrics.completedTakenDoses || 0} / {metrics.scheduledDoses || 0} {t("scheduled doses taken", "جرعات مجدولة مأخوذة")}</div>
+                </div>
+                <div className="mm-stat">
+                  <div className="mm-stat-label"><CalendarCheck2 size={16} />{t("Current adherence streak", "سلسلة الالتزام الحالية")}</div>
+                  <div className="mm-stat-number">{streak}</div>
+                  <div className="mm-status">{t("successful scheduled days", "أيام علاجية مجدولة ناجحة")}</div>
+                </div>
+                <div className="mm-stat">
+                  <div className="mm-stat-label"><Trophy size={16} />{t("Achievements unlocked", "الإنجازات المكتسبة")}</div>
+                  <div className="mm-stat-number">{earnedCount} / {achievements.length}</div>
+                  <div className="mm-bar" role="progressbar" aria-label={t("Badge progress", "تقدم الشارات")} aria-valuenow={earnedCount} aria-valuemin={0} aria-valuemax={achievements.length}>
+                    <div className="mm-bar-fill" style={{ width: achievements.length ? `${earnedCount / achievements.length * 100}%` : "0%" }} />
+                  </div>
                 </div>
               </div>
-            )}
-          </>
-        )}
-      </div>
-    </section>
+
+              <h3 className="mm-section-title">{t("Your achievement journey", "مسار إنجازاتك")}</h3>
+
+              <p style={{ marginTop: 0, lineHeight: 1.8 }}>
+                {t(
+                  "Every milestone celebrates your progress. Explore each badge and discover how to earn it based on your medication journey.",
+                  "كل محطة تحتفي بتقدمك. استكشف الشارات واكتشف كيف تحصل عليها خلال رحلتك مع أدويتك."
+                )}
+              </p>
+
+              <div className="mm-path">
+                {journeyBadges.length === 5 && (
+                  <svg
+                    className="mm-road"
+                    viewBox="0 0 100 970"
+                    preserveAspectRatio="none"
+                    aria-hidden="true"
+                  >
+                    <path
+
+                      d="M 25 75
+   C 25 160, 75 175, 75 269
+   S 25 361, 25 463
+   S 75 555, 75 657
+   S 50 750, 50 855"
+                      fill="none"
+                      stroke="var(--mm-line)"
+                      strokeWidth="3"
+                      strokeLinecap="round"
+                      vectorEffect="non-scaling-stroke"
+                    />
+                    <path
+
+                      d="M 25 75
+   C 25 160, 75 175, 75 269
+   S 25 361, 25 463
+   S 75 555, 75 657
+   S 50 750, 50 855"
+                      fill="none"
+                      stroke="#81a9d6"
+                      strokeWidth="1.2"
+                      strokeDasharray="5 8"
+                      strokeLinecap="round"
+                      vectorEffect="non-scaling-stroke"
+                    />
+                  </svg>
+                )}
+                {journeyBadges.map((badge, index) => {
+                  const design = badgeDesigns[badge.id] || badgeDesigns.little_healer;
+                  return (
+                    <div className="mm-stop" key={badge.id}>
+                      <button type="button" className="mm-badge-btn" onClick={() => setSelectedId(badge.id)} aria-label={isArabic ? badge.nameAr : badge.name}>
+                        <AchievementBadgeArt badge={badge} design={design} />
+                        <span className="mm-name">{isArabic ? badge.nameAr : badge.name}</span>
+                        <span className="mm-status">{badge.unlocked ? <><Check size={12} /> {t("Unlocked", "مكتسب")}</> : t("Locked", "مقفل")}</span>
+                      </button>
+
+                    </div>
+                  );
+                })}
+              </div>
+
+
+              {monthlyChampion && (
+                <div
+
+                  style={{
+                    marginTop: "40px",
+                    marginBottom: "30px",
+                    padding: "30px 24px 38px",
+                    borderRadius: "20px",
+                    border: "1px solid var(--mm-line)",
+                    background: "var(--mm-soft)",
+                    minHeight: "390px",
+                    height: "auto",
+                    display: "flex",
+                    flexDirection: "column",
+                    alignItems: "center",
+                    textAlign: "center",
+                    overflow: "visible",
+                  }}
+                >
+                  <h3 className="mm-section-title">
+                    {t("Special Milestones", "إنجازات استثنائية")}
+                  </h3>
+
+                  <p style={{ color: "var(--mm-muted)", lineHeight: 1.7 }}>
+                    {t(
+                      "Special achievements for patients following longer medication plans.",
+                      "إنجازات خاصة للمرضى الذين يتابعون خططًا علاجية طويلة المدى."
+                    )}
+                  </p>
+
+                  <button
+                    type="button"
+                    onClick={() => setSelectedId(monthlyChampion.id)}
+                    style={{
+                      display: "flex",
+                      flexDirection: "column",
+                      alignItems: "center",
+                      gap: "9px",
+                      margin: "20px auto 0",
+                      padding: "12px",
+                      background: "transparent",
+                      border: "none",
+                      color: "var(--mm-ink)",
+                      cursor: "pointer",
+                      font: "inherit",
+                    }}
+                  >
+                    <AchievementBadgeArt
+                      badge={monthlyChampion}
+                      design={badgeDesigns.monthly_champion}
+                    />
+
+                    <strong style={{ fontSize: "18px" }}>
+                      {isArabic
+                        ? monthlyChampion.nameAr
+                        : monthlyChampion.name}
+                    </strong>
+
+                    <span className="mm-status">
+                      {monthlyChampion.unlocked
+                        ? t("Unlocked", "مكتسب")
+                        : t("Locked", "مقفل")}
+                    </span>
+
+                    <span style={{
+                      color: "var(--mm-muted)",
+                      fontSize: "14px",
+                      textAlign: "center",
+                    }}>
+                      {t(
+                        "View achievement details",
+                        "عرض تفاصيل الإنجاز"
+                      )}
+                    </span>
+                  </button>
+                </div>
+              )}
+
+              {nextBadge && (
+                <div className="mm-next">
+                  <strong>{t("Next achievement to explore", "الإنجاز التالي")}: {isArabic ? nextBadge.nameAr : nextBadge.name}</strong>
+                  <p style={{ margin: "7px 0" }}>{isArabic ? nextBadge.descriptionAr : nextBadge.description}</p>
+                  <span className="mm-status">{progressText(nextBadge)}</span>
+                </div>
+              )}
+              {!achievements.length && <p>{t("No achievement data available.", "لا تتوفر بيانات الإنجازات.")}</p>}
+
+              {selectedBadge && (
+                <div className="mm-overlay" onClick={() => setSelectedId(null)}>
+                  <div className="mm-dialog" role="dialog" aria-modal="true" aria-label={isArabic ? selectedBadge.nameAr : selectedBadge.name} onClick={(event) => event.stopPropagation()}>
+                    <button type="button" className="mm-close" onClick={() => setSelectedId(null)} aria-label={t("Close", "إغلاق")}>×</button>
+                    <div className="mm-dialog-icon"><AchievementBadgeArt badge={selectedBadge} design={selectedDesign} /></div>
+                    <h3>{isArabic ? selectedBadge.nameAr : selectedBadge.name}</h3>
+                    <p>{isArabic ? selectedBadge.descriptionAr : selectedBadge.description}</p>
+                    <strong>{selectedBadge.unlocked ? t("Achievement unlocked", "تم فتح الإنجاز") : t("Not yet unlocked", "لم يُفتح بعد")}</strong>
+                    {selectedBadge.unlocked && selectedBadge.unlockedAt && <p>{t("Earned on", "تاريخ الإنجاز")}: {formatDate(selectedBadge.unlockedAt)}</p>}
+                    {!selectedBadge.unlocked && (
+                      <>
+                        {![
+                          "adherenceQualified",
+                          "monthlyQualified",
+                          "courseOrLongTermQualified"
+                        ].includes(selectedBadge.metric) && (
+                            <p>{progressText(selectedBadge)}</p>
+                          )}
+                        <div className="mm-bar"><div className="mm-bar-fill" style={{ width: `${progressValue(selectedBadge)}%` }} /></div>
+                        <p style={{ fontSize: 13 }}>{t(
+                          "Follow your prescribed schedule. Never take extra medication to earn an achievement.",
+                          "اتبع جدول العلاج الموصوف. لا تتناول جرعات إضافية للحصول على إنجاز."
+                        )}</p>
+                      </>
+                    )}
+                    <button type="button" className="mm-action" onClick={() => setSelectedId(null)}>{t("Close", "إغلاق")}</button>
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      </section>
     </>
   );
 };

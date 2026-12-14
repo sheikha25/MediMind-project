@@ -5,7 +5,7 @@ import {
   fitTfIdf,
   transformMany,
   transformTfIdf,
-} from "./textFeatures.js";
+} from "./chatbotTextFeatures.js";
 
 import {
   trainLogisticRegression,
